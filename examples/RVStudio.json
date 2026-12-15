@@ -1,0 +1,250 @@
+{
+  "last_node_id": 5,
+  "last_link_id": 3,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "RVLoad",
+      "pos": [
+        40,
+        90
+      ],
+      "size": [
+        515,
+        845
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "RV_VIDEO",
+          "links": [
+            1
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "RVLoad"
+      },
+      "widgets_values": [
+        "input",
+        ""
+      ],
+      "color": "#23443e",
+      "bgcolor": "#222831"
+    },
+    {
+      "id": 2,
+      "type": "LoadImage",
+      "pos": [
+        605,
+        780
+      ],
+      "size": [
+        390,
+        320
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            2
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": null,
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "",
+        "image"
+      ],
+      "color": "#344155",
+      "bgcolor": "#222831"
+    },
+    {
+      "id": 3,
+      "type": "RVSwap",
+      "pos": [
+        605,
+        90
+      ],
+      "size": [
+        410,
+        625
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "video",
+          "type": "RV_VIDEO",
+          "link": 1
+        },
+        {
+          "name": "source_image",
+          "type": "IMAGE",
+          "link": 2
+        },
+        {
+          "name": "face_model",
+          "type": "FACE_MODEL",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "first_frame",
+          "type": "IMAGE",
+          "links": null,
+          "slot_index": 0
+        },
+        {
+          "name": "video",
+          "type": "RV_VIDEO",
+          "links": [
+            3
+          ],
+          "slot_index": 1
+        },
+        {
+          "name": "first_mask",
+          "type": "MASK",
+          "links": null,
+          "slot_index": 2
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "RVSwap"
+      },
+      "widgets_values": [
+        0,
+        10,
+        0,
+        2,
+        "Balanced",
+        0.8,
+        "Hybrid",
+        "{}"
+      ],
+      "color": "#49345b",
+      "bgcolor": "#222831"
+    },
+    {
+      "id": 4,
+      "type": "RVSave",
+      "pos": [
+        1070,
+        90
+      ],
+      "size": [
+        520,
+        780
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "video",
+          "type": "RV_VIDEO",
+          "link": 3
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "RVSave"
+      },
+      "widgets_values": [
+        "ReActor",
+        "H.264",
+        "Auto",
+        18,
+        true,
+        true
+      ],
+      "color": "#23443e",
+      "bgcolor": "#222831"
+    },
+    {
+      "id": 5,
+      "type": "RVViewer",
+      "pos": [
+        1690,
+        90
+      ],
+      "size": [
+        450,
+        750
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "RVViewer"
+      },
+      "widgets_values": [
+        "output"
+      ],
+      "color": "#344155",
+      "bgcolor": "#222831"
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      3,
+      0,
+      "RV_VIDEO"
+    ],
+    [
+      2,
+      2,
+      0,
+      3,
+      1,
+      "IMAGE"
+    ],
+    [
+      3,
+      3,
+      1,
+      4,
+      0,
+      "RV_VIDEO"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.57,
+      "offset": [
+        100,
+        45
+      ]
+    }
+  },
+  "version": 0.4
+}

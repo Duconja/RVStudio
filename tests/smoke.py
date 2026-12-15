@@ -1,0 +1,151 @@
+"""Offline tests. Run with the Python used for ComfyUI, without starting the server."""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+
+from aiohttp import web
+import av
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main(tmp):
+    temp = tmp / "temp"
+    out = tmp / "output"
+    temp.mkdir()
+    out.mkdir()
+    os.environ["RV_CACHE_DIR"] = str(tmp / "cache")
+    os.environ["RV_OFFLINE"] = "1"
+    sys.modules["folder_paths"] = SimpleNamespace(
+        get_input_directory=lambda: str(tmp),
+        get_output_directory=lambda: str(out),
+        get_temp_directory=lambda: str(temp),
+        base_path=str(tmp),
+    )
+    sys.modules["server"] = SimpleNamespace(
+        PromptServer=SimpleNamespace(
+            instance=SimpleNamespace(routes=web.RouteTableDef())
+        )
+    )
+    spec = importlib.util.spec_from_file_location("rv_test", ROOT / "__init__.py")
+    package = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = package
+    spec.loader.exec_module(package)
+    from rv_test import pipeline, library, quality, performance
+
+    assert len(package.NODE_CLASS_MAPPINGS) == 4
+    flow = json.loads((ROOT / "examples" / "RVStudio.json").read_text())
+    nodes = {n["id"]: n for n in flow["nodes"]}
+    assert not nodes[5]["inputs"] and nodes[5]["type"] == "RVViewer"
+    for i, a, b, c, d, t in flow["links"]:
+        assert i in nodes[a]["outputs"][b]["links"]
+        assert nodes[c]["inputs"][d]["link"] == i
+        assert nodes[c]["inputs"][d]["type"] == t
+    source = tmp / "synthetic.mp4"
+    subprocess.run(
+        [
+            pipeline.find_ffmpeg(),
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=2",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(source),
+        ],
+        check=True,
+    )
+    assert package.Load().load("input", source.name)[0] == source.resolve()
+    assert library.inspect(source)["fps"] == 24
+    assert library.cached_thumb(source).stat().st_size > 0
+    assert pipeline.get_frame(source, 0.5).shape == (180, 320, 3)
+    try:
+        library.resolve("input/..")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Root escape")
+
+    class Bar:
+        def __init__(self, total):
+            self.total = total
+
+        def update_absolute(self, i):
+            assert 0 < i <= self.total
+
+    def effect(frame):
+        return frame, True, (np.s_[5:15, 5:15], np.ones((10, 10)), None)
+
+    for mode, count in (("frame", 1), ("clip", 12), ("", 12)):
+        cfg = {"preview": mode, "export": {"encoder": "CPU"}}
+        first, path, mask = pipeline.render(
+            source, temp, 0.5, 1, 12, 2, lambda: effect, lambda: None, Bar, cfg
+        )
+        assert first.shape == (180, 320, 3) and mask.sum() == 100
+        with av.open(str(path)) as c:
+            assert c.streams.video[0].frames == count and c.streams.audio
+        cfg.update(reference="test", source="input/synthetic.mp4")
+        result = package.Save().save((path, cfg), "../test")["ui"]
+        if mode:
+            assert result["rv_preview"] and not list(out.iterdir())
+            if mode == "frame":
+                assert path.with_name(path.stem + "_mask.png").exists()
+        else:
+            saved = out / result["rv_saved"][0]
+            assert saved.is_file() and saved.with_suffix(".json").exists()
+    graph = {
+        "prompt": {
+            "3": {"class_type": "RVSwap", "inputs": {}},
+            "4": {
+                "class_type": "RVSave",
+                "inputs": {"video": ["3", 1], "codec": "H.265"},
+            },
+        }
+    }
+    library.encode_settings(graph)
+    assert (
+        json.loads(graph["prompt"]["3"]["inputs"]["options"])["export"]["codec"]
+        == "H.265"
+    )
+    cache = performance.Cache("test", performance.Stats(), True)
+    assert cache.get("detect", first, lambda: b"cached") == b"cached"
+    cache.close()
+    cache = performance.Cache("test", performance.Stats(), True)
+    assert cache.get("detect", first, lambda: b"unexpected") == b"cached"
+    cache.close()
+    points = np.float32([[40, 45], [82, 45], [64, 64], [46, 84], [78, 84]])
+    source_face = SimpleNamespace(normed_embedding=np.ones(2))
+    fake = SimpleNamespace(
+        input_size=(128, 128),
+        emap=np.eye(2),
+        input_names=["x", "y"],
+        output_names=["out"],
+        session=SimpleNamespace(run=lambda names, args: [args["x"]]),
+    )
+    for size in (256, 384, 512):
+        img = np.full((size, size, 3), 127, np.uint8)
+        face = SimpleNamespace(kps=points * (size // 128))
+        assert np.allclose(
+            quality.boost(fake, img, face, source_face, points, size), 127, atol=1
+        )
+    print("RV Studio smoke tests passed")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        main(Path(tmp))

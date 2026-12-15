@@ -1,0 +1,842 @@
+const standalone = location.pathname.endsWith("/rvstudio/gallery");
+const base = new URL("../../",import.meta.url);
+const app = standalone ? {} : (window.comfyAPI?.app?.app ?? (await import(new URL("scripts/app.js",base))).app);
+const api = standalone ? {
+    apiURL: p=>new URL(".."+p,location.href).href,
+    fetchApi: (p,opts)=>fetch(new URL(".."+p,location.href),opts)
+} : (window.comfyAPI?.api?.api ?? (await import(new URL("scripts/api.js",base))).api);
+
+const el = (tag, text = "") => {
+    const child = document.createElement(tag);
+    child.textContent = text;
+    return child;
+};
+const url = (kind, key, v = "") => api.apiURL("/rvstudio/" + kind + "?" + new URLSearchParams({key,v}));
+const style = el("style", `
+.rv-panel { display:flex; flex-direction:column; gap:7px; background:#15191f; color:#e2e6ed;
+ padding:9px; box-sizing:border-box; font:12px system-ui; border-radius:9px; overflow:hidden; }
+.rv-panel button,.rv-panel select {background:#292f38; color:inherit; border:1px solid #444e5b;
+ padding:6px; border-radius:6px; cursor:pointer; min-width:0; font:inherit;}
+.rv-panel button:hover {background:#364351}
+.rv-panel .rv-selected {border-color:#68d6bb; box-shadow:inset 0 0 0 1px #68d6bb; color:#8cebd3}
+.rv-panel video {width:100%; min-height:0; flex:1; background:black; border-radius:5px}
+.rv-panel video[hidden]{display:none}
+.rv-panel header {display:flex; gap:6px}
+.rv-panel select {flex:1}
+.rv-panel main {display:grid; gap:6px; grid-template-columns:repeat(3,minmax(0,1fr));
+ align-content:start; flex:1; min-height:95px; overflow:auto; overscroll-behavior:contain}
+.rv-panel img {width:100%; aspect-ratio:16/9; object-fit:contain; display:block; background:#101317; margin-bottom:4px}
+.rv-panel span {display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+`);
+document.head.append(style);
+
+style.textContent += `
+.rv-panel {width:100%;height:100%;min-height:190px;pointer-events:auto}
+.rv-panel header {flex-shrink:0; flex-wrap:wrap}
+.rv-panel main {min-height:76px;margin:0;padding:0}
+.rv-panel video {flex:1 1 0;object-fit:contain;min-height:68px}
+.rv-panel button {line-height:1.25}
+.rv-panel header button {white-space:nowrap}
+.rv-panel {container-type:size}
+.rv-panel main button {padding:4px;min-width:0}
+.rv-panel main img {height:min(16cqw,19cqh);width:100%;object-fit:contain}
+.rv-panel main:has(~ video:not([hidden])) {flex: 0.8 1 0}
+.rv-panel video {flex:1.2 1 0}
+@container (max-width:360px) { .rv-panel main {grid-template-columns:repeat(2,minmax(0,1fr))} .rv-panel main img {height:min(23cqw,20cqh)} }
+
+.rv-panel > span {flex-shrink:0}
+.rv-modal {position:fixed;inset:0;width:min(960px,92vw);height:85vh;padding:0;border:0;color:white;background:#15191f}
+.rv-modal::backdrop {background:#000a}
+.rv-modal .rv-panel {height:calc(100% - 38px)}
+.rv-modal > button {width:100%;height:38px;background:#364351;color:white;cursor:pointer}
+`;
+
+const widget=(n,k)=>n?.widgets?.find(w=>w.name===k);
+const upstream=(n,k="video")=>n?.getInputNode?.(n.inputs?.findIndex(i=>i.name===k));
+const children=(n,t)=>(n?.graph?._nodes||[]).filter(o=>o.type===t && upstream(o)?.id===n.id);
+const endpoint=(op,key)=>api.apiURL("/rvstudio13/"+op+"?"+new URLSearchParams({key}));
+const request=async(op,key="")=>{
+    const r=await api.fetchApi("/rvstudio13/"+op+"?"+new URLSearchParams({key}),{cache:"no-store"});
+    if(!r.ok)throw Error(await r.text());
+    return r.json();
+};
+function set(n,key,value){
+    const w=widget(n,key);
+    if(w){w.value=value;n.setDirtyCanvas(true,true);}
+}
+function cfg(n){
+    try{return JSON.parse(widget(n,"options").value||"{}");}catch{return {};}
+}
+function update(n,fields){
+    set(n,"options",JSON.stringify({...cfg(n),...fields}));
+    n.graph?.change?.();
+}
+function button(label,fn,title=""){
+    const b=el("button",label);b.title=title;b.onclick=fn;return b;
+}
+function selectBox(names,fn){
+    const s=el("select");for(const name of names)s.add(new Option(name,name));
+    s.onchange=()=>fn(s.value);return s;
+}
+function input(type,value,min=0,max=1,step=.05){
+    const i=el("input");Object.assign(i,{type,min,max,step,value});return i;
+}
+function row(...children){
+    const r=el("div");r.className="rv-row";r.append(...children);return r;
+}
+function fmt(t){
+    return Number.isFinite(t)?Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0"):"–";
+}
+const css=el("style",`
+.rv13 {color:#dce8ed;accent-color:#60dcbc}
+.rv13 input,.rv13 select {font:inherit;min-width:0;border:1px solid #43525b;border-radius:5px;padding:4px;background:#202933;color:inherit}
+.rv13 input[type=range] {padding:0;min-width:35px;flex:1}
+.rv13 .rv-row {display:flex;gap:5px;align-items:center;flex-shrink:0}
+.rv13 .rv-row>* {min-width:0}
+.rv13 .rv-row span,.rv13 .rv-row select {flex:1}
+.rv13 .rv-row button {white-space:nowrap}
+.rv13 .rv-on,.rv13 button:active {background:#245247;color:#8cf9db;border-color:#60cead}
+.rv13 main button {position:relative}
+.rv13 main small {position:absolute;right:6px;top:6px;background:#070d13dd;padding:2px 4px;border-radius:4px}
+.rv13 main video {position:absolute;inset:3%;width:94%;height:75%;pointer-events:none}
+.rv13 main button[data-picked] {box-shadow:inset 0 0 0 2px #f9be61}
+.rv13 details {background:#1f2931;padding:6px;border-radius:5px}
+.rv13 summary {cursor:pointer;color:#a3ded4}
+.rv13 details .rv-row {margin-top:6px}
+.rv13 .rv-scroll{overflow:auto;display:flex;flex-direction:column;gap:5px;min-height:45px;flex:1}
+.rv13 .rv-stage {position:relative;flex:1;min-height:90px;background:#090c10;overflow:hidden}
+.rv13 .rv-stage video,.rv13 .rv-stage img {position:absolute;width:100%;height:100%;inset:0;object-fit:contain;min-height:0;margin:0}
+.rv13 .rv-stage :is(video,img)[hidden]{display:none}
+.rv13 .rv-stage .before {pointer-events:none;background:black}
+.rv13 progress {width:100%;height:9px}
+.rv13 .rv-info {color:#9cd1cd;font-variant-numeric:tabular-nums}
+.rv13 .rv-range {height:6px;background:#35444e;position:relative;border-radius:3px}
+.rv13 .rv-range div {background:#62dabc;position:absolute;height:100%}
+.rv13:fullscreen {height:100vh;width:100vw}
+`);
+document.head.append(css);
+
+function toolsForLoad(node,ui){
+    const {box,header,dirs,grid,player,folder,selected,status,change}=ui;
+    box.classList.add("rv13");
+    const swap=()=>children(node,"RVSwap")[0];
+    if(!selected.value && folder.value==="input" && localStorage.rv13last)folder.value=localStorage.rv13last;
+    const search=input("search","");search.placeholder="Search videos";search.style.flex="1";
+    const sort=selectBox(["Name","Newest","Largest","Longest"],()=>reorder());
+    const size=input("range",localStorage.rv13size||3,1,6,1);
+    size.title="Thumbnail columns";
+    size.oninput=()=>{
+        grid.style.gridTemplateColumns="repeat("+size.value+",minmax(0,1fr))";
+        grid.style.setProperty("--thumbH",(51/Number(size.value))+"cqw");
+        localStorage.rv13size=size.value;
+    };
+    size.oninput();
+    css.textContent+=" .rv13 main button img{height:var(--thumbH,16cqw)}";
+    let picked=new Set(),lastIndex=-1,metadata={},lock=false,server=true,stamp="",loading=false;
+    node.rv13={player,picked,info:()=>metadata};
+    function reorder(){
+        const cards=Array.from(grid.children);
+        const prop={Newest:"mtime",Largest:"size",Longest:"duration"}[sort.value];
+        cards.sort((a,b)=> (prop?Number(b.dataset[prop]||0)-Number(a.dataset[prop]||0):0)||a.title.localeCompare(b.title,undefined,{numeric:true}));
+        for(const card of cards){
+            card.hidden=!card.title.toLowerCase().includes(search.value.toLowerCase());
+            grid.append(card);
+        }
+    }
+    search.oninput=reorder;
+    const favs=el("select");
+    function favorites(){return JSON.parse(localStorage.rv13favs||"[]");}
+    function refreshFav(){
+        favs.replaceChildren(new Option("★ Folders",""));
+        for(const k of favorites())favs.add(new Option(k,k));
+        if(localStorage.rv13last)favs.add(new Option("Recent · "+localStorage.rv13last,localStorage.rv13last));
+    }
+    favs.onchange=()=>{if(favs.value)change(favs.value);};
+    refreshFav();
+    const star=button("☆",()=>{
+        const key=folder.value;if(!key)return;
+        const list=favorites();
+        localStorage.rv13favs=JSON.stringify(list.includes(key)?list.filter(k=>k!==key):list.concat(key));
+        refreshFav();star.textContent=favorites().includes(key)?"★":"☆";
+    },"Save/remove server folder");
+    const info=el("span","Choose a video");info.className="rv-info";
+    const thumbTools=row(search,sort,size), batch=button("Queue selected",async()=>{
+        try{
+            if(!swap())throw Error("Connect RV FaceSwap first.");
+            if(!picked.size)throw Error("Ctrl / Shift + click to select server videos.");
+            await swap().rvRun("batch",[...picked]);
+        }catch(e){status.textContent=e.message;}
+    });
+    const clear=button("Clear",()=>{picked.clear();mark();});
+    function mark(){
+        for(const b of grid.children)b.toggleAttribute("data-picked",picked.has(b.dataset.key));
+        batch.textContent="Queue selected ("+picked.size+")";
+    }
+    const toolbar=row(star,favs,batch,clear);
+    header.after(toolbar,thumbTools);
+    const seek=input("range",0,0,1,.001);
+    const bars=el("div"),range=el("div");bars.className="rv-range";bars.append(range);
+    let duration=0;
+    function draw(){
+        const n=swap(),start=Number(widget(n,"start_seconds")?.value||0);
+        const len=Number(widget(n,"duration_seconds")?.value||0);
+        const end=Math.min(duration,len?start+len:duration);
+        const fps=metadata.fps||0;
+        info.textContent=(player.videoWidth||metadata.width||0)+"×"+(player.videoHeight||metadata.height||0)+" · "+(fps?fps.toFixed(3)+" FPS":"FPS …")+" · "+player.currentTime.toFixed(3)+" / "+fmt(duration)+" · IN "+start.toFixed(2)+"  OUT "+end.toFixed(2)+" · "+Math.max(0,Math.ceil((end-start)*(Number(widget(n,"fps")?.value)||fps)-1e-6))+" f";
+        range.style.left=Math.min(100,start/Math.max(duration,.001)*100)+"%";
+        range.style.width=Math.max(0,(end-start)/Math.max(duration,.001)*100)+"%";
+        seek.value=player.currentTime;
+    }
+    function setRange(action){
+        const n=swap();
+        if(!n||!duration){status.textContent="Connect FaceSwap and load a video.";return;}
+        let start=Number(widget(n,"start_seconds").value),len=Number(widget(n,"duration_seconds").value);
+        let end=len?Math.min(duration,start+len):duration;
+        if(action==="in"){start=player.currentTime;if(end<=start)end=duration;}
+        if(action==="out"){end=player.currentTime;if(end<=start)start=0;}
+        if(action==="all"){start=0;end=duration;}
+        if(end<=start)return;
+        set(n,"start_seconds",+start.toFixed(6));
+        set(n,"duration_seconds",action==="all"?0:+(end-start).toFixed(6));
+        n.graph.change?.();draw();
+    }
+    function jump(t){
+        player.pause();
+        player.currentTime=Math.min(Math.max(0,t),Math.max(0,duration-.0001));
+    }
+    seek.oninput=()=>jump(+seek.value);
+    const step=dir=>{const fps=metadata.fps||30;jump((Math.round(player.currentTime*fps)+dir)/fps);};
+    bars.style.cssText="height:12px;cursor:ew-resize;touch-action:none";
+    bars.title="Drag the closest IN or OUT marker";
+    let drag=null;
+    function moveMarker(e){
+        const n=swap();if(!n||!duration||!drag)return;
+        const rect=bars.getBoundingClientRect();
+        const t=Math.max(0,Math.min(duration,duration*(e.clientX-rect.left)/rect.width));
+        const gap=1/(metadata.fps||30);
+        const start=drag.which==="in"?Math.max(0,Math.min(t,drag.end-gap)):drag.start;
+        const end=drag.which==="out"?Math.min(duration,Math.max(t,drag.start+gap)):drag.end;
+        set(n,"start_seconds",+start.toFixed(6));
+        set(n,"duration_seconds",+Math.max(.0001,end-start).toFixed(6));
+        jump(drag.which==="in"?start:end);draw();
+    }
+    bars.onpointerdown=e=>{
+        if(!swap()||!duration)return;
+        const start=Number(widget(swap(),"start_seconds").value);
+        const end=Math.min(duration,start+(Number(widget(swap(),"duration_seconds").value)||duration));
+        const rect=bars.getBoundingClientRect(),t=duration*(e.clientX-rect.left)/rect.width;
+        drag={start,end,which:t<(start+end)/2?"in":"out"};bars.setPointerCapture(e.pointerId);moveMarker(e);
+    };
+    bars.onpointermove=moveMarker;
+    bars.onpointerup=bars.onpointercancel=()=>{drag=null;node.graph?.change?.();};
+    const lockBtn=button("Lock face",()=>{
+        if(!swap())return;
+        if(cfg(swap()).lock){update(swap(),{lock:null});lockBtn.textContent="Lock face";return;}
+        lock=!lock;player.pause();player.style.cursor=lock?"crosshair":"";
+        lockBtn.textContent=lock?"Click face…":"Lock face";
+    });
+    player.addEventListener("click",e=>{
+        if(!lock||!player.videoWidth)return;
+        const rect=player.getBoundingClientRect(),s=Math.min(rect.width/player.videoWidth,rect.height/player.videoHeight);
+        const x=.5+(e.clientX-rect.left-rect.width/2)/(player.videoWidth*s),y=.5+(e.clientY-rect.top-rect.height/2)/(player.videoHeight*s);
+        if(Math.min(x,y)<0||Math.max(x,y)>1)return;
+        e.preventDefault();player.pause();lock=false;player.style.cursor="";
+        update(swap(),{lock:[x,y,player.currentTime]});lockBtn.textContent="Unlock face";
+        status.textContent="Identity anchor · "+player.currentTime.toFixed(3)+" s";
+    },true);
+    box.append(info,bars,row(button("◀",()=>step(-1)),seek,button("▶",()=>step(1))),
+        row(button("Set IN",()=>setRange("in")),button("Set OUT",()=>setRange("out")),button("All",()=>setRange("all")),lockBtn));
+    player.addEventListener("timeupdate",draw);
+    player.addEventListener("loadedmetadata",()=>{
+        duration=Number.isFinite(player.duration)?player.duration:metadata.duration||0;
+        seek.max=duration;draw();
+    });
+    function current(key){
+        if(!key)return;
+        request("info",key).then(d=>{
+            if(folder.value+"/"+selected.value===key){metadata=d;duration=d.duration||player.duration;seek.max=duration;draw();}
+        }).catch(()=>{});
+    }
+    let hover,delay;
+    function leave(){clearTimeout(delay);if(hover){hover.pause();hover.removeAttribute("src");hover.load();hover.remove();hover=null;}}
+    function decorate(card,f,blob){
+        card.dataset.key=f.key;card.dataset.size=f.size;card.dataset.mtime=f.mtime;
+        const badge=el("small","…");card.append(badge);
+        let meta;
+        if(blob){
+            const v=el("video");v.preload="metadata";v.src=blob;
+            v.onloadedmetadata=()=>{badge.textContent=fmt(v.duration);card.dataset.duration=v.duration;v.removeAttribute("src");if(sort.value==="Longest")reorder();};
+        }else{
+            meta=()=>request("info",f.key).then(d=>{
+                badge.textContent=fmt(d.duration);card.dataset.duration=d.duration;
+                if(sort.value==="Longest")reorder();
+            }).catch(()=>badge.textContent="?");
+        }
+        card.onmouseenter=()=>{leave();delay=setTimeout(()=>{
+            hover=el("video");hover.muted=true;hover.loop=true;hover.playsInline=true;
+            hover.src=blob||url("play",f.key,f.v);card.append(hover);hover.play().catch(()=>{});
+        },420);};
+        card.onmouseleave=leave;
+        card.addEventListener("click",e=>{
+            leave();
+            if(!blob&&(e.ctrlKey||e.metaKey||e.shiftKey)){
+                e.stopImmediatePropagation();e.preventDefault();
+                const list=Array.from(grid.children).filter(b=>!b.hidden),i=list.indexOf(card);
+                if(e.shiftKey&&lastIndex>=0){
+                    for(const b of list.slice(Math.min(i,lastIndex),Math.max(i,lastIndex)+1))picked.add(b.dataset.key);
+                }else if(picked.has(f.key))picked.delete(f.key);else picked.add(f.key);
+                lastIndex=i;mark();return;
+            }
+            if(swap()&&cfg(swap()).lock){update(swap(),{lock:null});lockBtn.textContent="Lock face";}
+            metadata={};
+            if(!blob)queueMicrotask(()=>current(f.key));
+        },true);
+        return meta;
+    }
+    function fill(data){
+        server=true;loading=false;
+        stamp=JSON.stringify(data);
+        if(data.key){localStorage.rv13last=data.key;refreshFav();}
+        star.textContent=favorites().includes(data.key)?"★":"☆";
+        const jobs=[];
+        for(const [i,b] of Array.from(grid.children).entries())jobs.push(decorate(b,data.files[i]));
+        reorder();mark();
+        const work=async()=>{while(jobs.length&&server)await jobs.shift()();};
+        queueMicrotask(()=>{work();work();work();});
+        if(selected.value)current(folder.value+"/"+selected.value);
+        lockBtn.textContent=cfg(swap()).lock?"Unlock face":"Lock face";
+    }
+    for(const key of ["start_seconds","duration_seconds","fps"]){
+        const w=widget(swap(),key);if(!w)continue;
+        const cb=w.callback;
+        w.callback=function(...args){cb?.apply(this,args);draw();};
+    }
+    const timer=setInterval(async()=>{
+        if(box.isConnected&&player.paused&&duration)draw();
+        if(!box.isConnected||!server||loading||document.hidden||!folder.value)return;
+        try{
+            const key=folder.value;
+            const data=await request("list",key);
+            if(key!==folder.value||!server||stamp===JSON.stringify(data))return;
+            if(player.paused&&player.hidden)ui.load();
+            else ui.refreshGrid(data);
+        }catch{}
+    },7500);
+    const removed=node.onRemoved;
+    node.onRemoved=function(...args){clearInterval(timer);leave();return removed?.apply(this,args);};
+    return {fill,decorate,current,local(){server=false;loading=false;},loading(){loading=true;}};
+}
+
+function mountSwap(node){
+    const options=widget(node,"options");
+    if(!options)return;
+    options.type="converted-widget";options.computeSize=()=>[0,-4];
+    const box=el("div");box.className="rv-panel rv13";
+    const scroll=el("div");scroll.className="rv-scroll";
+    const status=el("span","Ready · use timeline in Load Video");status.className="rv-info";
+    node.rvInfo=status;
+    const progress=el("progress");progress.max=1;progress.value=0;
+    const presets={
+        Draft:["Off","BiSeNet",128,"Off",0,0],
+        Fast:["Off","BiSeNet",128,"Off",.3,0],
+        Balanced:["Balanced","Hybrid",128,"Adaptive",.45,.15],
+        Quality:["Balanced","Hybrid",256,"Adaptive",.5,.25],
+        Ultra:["LivePortrait","Hybrid",384,"Adaptive",.5,.25]
+    };
+    const fields={};
+    const preset=selectBox(["Custom",...Object.keys(presets)],v=>{
+        if(!presets[v])return;
+        const [expression,mask,boost,restore,color,texture]=presets[v];
+        set(node,"expression_mode",expression);set(node,"occlusion",mask);
+        update(node,{boost,restore,color,texture,preset:v});sync();
+    });
+    const clip=input("number",2,1,3,.5);clip.style.width="45px";
+    const frame=button("Preview Frame",()=>node.rvRun("frame"));
+    const preview=button("Preview Clip",()=>node.rvRun("clip"));
+    box.append(row(el("span","Preset"),preset),scroll,row(frame,preview,clip,el("label","sec")),progress,status);
+    for(const [title,items] of Object.entries({
+        "Advanced Quality":[["boost","Pixel Boost",128,[128,256,384,512]],["restore","Restoration","Off",["Off","Adaptive","GFPGAN","CodeFormer","GPEN 512","GPEN 1024"]],["visibility","Restoration mix",.4],["color","Color match",0],["texture","Texture",0]],
+        "Performance":[["cache","Cache analysis",true],["nvdec","Try NVIDIA decode",false],["tracking","Optical flow tracking",false],["adaptive","Limit workers by VRAM",true]],
+        "Mask Settings":[["mouth","Mouth preservation",.95],["eyes","Eye detail",.34],["opacity","Mask opacity",1],["erode","Erode (px)",0,null,8,1],["feather","Feather",0,null,12,.5]]
+    })){
+        const details=el("details");details.append(el("summary",title));scroll.append(details);
+        for(const [key,label,def,values,max,step] of items){
+            const toggle=typeof def==="boolean",value=el("label");
+            const field=values?selectBox(values,()=>{}):input(toggle?"checkbox":"range",def,0,max||1,step||.05);
+            fields[key]=()=>{const v=cfg(node)[key]??def;if(toggle)field.checked=v;else field.value=v;value.textContent=values||toggle?"":String(v);};
+            field.oninput=field.onchange=()=>{
+                const v=toggle?field.checked:typeof def==="number"?+field.value:field.value;
+                update(node,{[key]:v,preset:"Custom"});fields[key]();preset.value="Custom";
+            };
+            details.append(row(el("span",label),field,value));
+        }
+    }
+    const refs=el("select");refs.multiple=true;refs.size=3;refs.style.width="100%";
+    const forget=button("Reset completed list",()=>{
+        for(const k of Object.keys(localStorage))if(k.startsWith("rv13.done."))localStorage.removeItem(k);
+        status.textContent="Batch history cleared · files kept";
+    });
+    const batch=el("details");batch.append(el("summary","Batch · reference images"),button("Load input images",async()=>{
+        try{refs.replaceChildren(...(await request("references")).map(k=>new Option(k,k)));}
+        catch(e){status.textContent=e.message;}
+    }),refs,button("Queue references",()=>node.rvRun("batch",[])),forget);
+    scroll.append(batch);
+    const sync=()=>{
+        preset.value=cfg(node).preset||"Custom";Object.values(fields).forEach(f=>f());
+    };
+    const w=node.addDOMWidget("rv_panel","RV_PANEL",box,{serialize:false,hideOnZoom:false,getMinHeight:()=>315});
+    w.computeSize=width=>[width,315];
+    box.style.minHeight="315px";
+    function resize(){if(node.size[1]<575)node.setSize([Math.max(395,node.size[0]),640]);sync();}
+    const configured=node.onConfigure;
+    node.onConfigure=function(...args){configured?.apply(this,args);queueMicrotask(resize);};
+    queueMicrotask(resize);
+    const report=e=>{
+        const d=e.detail;
+        if(String(node.id)!==String(d.node))return;
+        progress.max=d.total;progress.value=d.done;
+        status.textContent=d.done+" / "+d.total+" frames · "+d.fps+" FPS · ETA "+d.eta+" s";
+    };
+    api.addEventListener("rv13.progress",report);
+    const removed=node.onRemoved;
+    node.onRemoved=function(...args){api.removeEventListener("rv13.progress",report);return removed?.apply(this,args);};
+    node.rvRun=async(kind,keys=[])=>{
+        try{
+            const load=upstream(node),save=children(node,"RVSave")[0];
+            if(!load||!save)throw Error("Connect Load → Swap → Save.");
+            if(kind==="batch"&&!keys.length&&!refs.selectedOptions.length)throw Error("Select reference images first.");
+            const p=await app.graphToPrompt();
+            const sub={};
+            function add(id){
+                if(sub[id])return;
+                const def=p.output[id];
+                if(!def)throw Error("Missing input node "+id);
+                sub[id]=def;
+                for(const arg of Object.values(def.inputs))if(Array.isArray(arg)&&p.output[arg[0]])add(arg[0]);
+            }
+            add(save.id);
+            const selectedRefs=kind==="batch"?Array.from(refs.selectedOptions,o=>o.value):[];
+            const src=upstream(node,"source_image");
+            if(selectedRefs.length&&(!src||src.type!=="LoadImage"||upstream(node,"face_model")))throw Error("Use Load Image only for multiple references.");
+            if(!keys.length)keys=[null];
+            if(!selectedRefs.length)selectedRefs.push(null);
+            let count=0,skipped=0;
+            for(const key of keys)for(const ref of selectedRefs){
+                const output=JSON.parse(JSON.stringify(sub));
+                const args=output[node.id].inputs,settings={...cfg(node)};
+                if(key){
+                    const sep=key.lastIndexOf("/");
+                    Object.assign(output[load.id].inputs,{folder:key.slice(0,sep),selected:key.slice(sep+1)});
+                    delete settings.lock;
+                }
+                if(!output[load.id].inputs.selected)throw Error("Select a video first.");
+                if(ref)output[src.id].inputs.image=ref;
+                if(kind!=="batch"){
+                    const v=load.rv13.player;
+                    if(!v.readyState)throw Error("Wait for the video to load.");
+                    v.pause();
+                    const duration=Math.min(3,Math.max(1,Number(clip.value)||2));
+                    const rate=load.rv13.info().fps||30;
+                    args.start_seconds=Math.max(0,Math.min(v.currentTime, v.duration-1/rate)-(kind==="frame"?0:duration/2));
+                    args.duration_seconds=kind==="frame"?1/rate:duration;
+                    settings.preview=kind;
+                    settings.nonce=Date.now();
+                }else{
+                    args.options=JSON.stringify(settings);
+                    const chosen=output[load.id].inputs;
+                    const meta=await request("info",chosen.folder+"/"+chosen.selected);
+                    const data=new TextEncoder().encode(JSON.stringify([output,meta.version]));
+                    if(crypto.subtle){
+                        const id=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data))).join("-");
+                        const done=localStorage.getItem("rv13.done."+id);
+                        if(done&&await api.fetchApi("/rvstudio13/info?"+new URLSearchParams({key:"output/"+done})).then(r=>r.ok)){skipped++;continue;}
+                        settings.batch=id;
+                    }
+                }
+                args.options=JSON.stringify(settings);
+                await api.queuePrompt(0,{workflow:p.workflow,output});
+                count++;
+                status.textContent="Queued "+count+" · skipped "+skipped;
+            }
+            if(!count)status.textContent="Already complete · "+skipped;
+        }catch(e){status.title=status.textContent=e.message;console.error("[RV]",e);}
+    };
+    return {reload:resize};
+}
+
+function comparison(node,box,status,player){
+    box.classList.add("rv13");
+    const stage=el("div");stage.className="rv-stage";
+    const original=el("video"),image=el("img"),before=el("img");
+    original.muted=true;original.playsInline=true;
+    before.className=original.className="before";
+    stage.append(player,image,original,before);
+    image.hidden=original.hidden=before.hidden=true;
+    let offset=0,isFrame=false,current=null,compare=false;
+    const slide=input("range",50,0,100,1);
+    function split(){
+        before.hidden=!isFrame||!compare;
+        original.hidden=isFrame||!compare;
+        original.style.clipPath=before.style.clipPath="inset(0 "+(100-slide.value)+"% 0 0)";
+        slide.disabled=!compare;
+    }
+    const sync=()=>{
+        if(!compare||isFrame||!original.readyState)return;
+        const t=player.currentTime+offset;
+        if(Math.abs(original.currentTime-t)>.06)original.currentTime=t;
+        original.playbackRate=player.playbackRate;
+        if(!player.paused&&original.paused)original.play().catch(()=>{});
+    };
+    original.onloadedmetadata=()=>{original.currentTime=offset+player.currentTime;sync();};
+    for(const evt of ["play","seeked","timeupdate","ratechange","playing"])player.addEventListener(evt,sync);
+    for(const evt of ["pause","waiting","ended"])player.addEventListener(evt,()=>original.pause());
+    const toggle=button("Before / After",()=>{
+        compare=!compare;toggle.classList.toggle("rv-on",compare);split();
+        if(compare)sync();else original.pause();
+    });
+    slide.oninput=split;
+    const views=selectBox(["Swapped","Original","Mask","Overlay","Occlusion"],v=>{
+        if(!isFrame||!current)return;
+        image.src=endpoint("temp",current.file.replace(".mp4","_"+({Swapped:"frame",Original:"source",Mask:"mask",Overlay:"overlay",Occlusion:"occ"}[v])+".png"));
+    });
+    const loop=button("Loop",()=>{player.loop=!player.loop;loop.classList.toggle("rv-on",player.loop);});
+    const full=button("⛶",()=>document.fullscreenElement?document.exitFullscreen():box.requestFullscreen(),"Fullscreen");
+    const open=button("Output ↗",async()=>{
+        const r=await api.fetchApi("/rvstudio13/open-output",{method:"POST",headers:{"X-RV-Local":"1"}});
+        if(!r.ok)status.textContent=await r.text();
+    });
+    const cleanup=node.onRemoved;
+    node.onRemoved=function(...args){original.pause();original.removeAttribute("src");original.load();return cleanup?.apply(this,args);};
+    const details=el("details"),stats=el("pre");stats.style.cssText="white-space:pre-wrap;max-height:95px;overflow:auto";
+    details.append(el("summary","Performance"),stats);
+    box.append(status,stage,row(toggle,slide),row(views,loop,full,open),details);
+    views.disabled=toggle.disabled=true;split();
+    const exec=node.onExecuted;
+    node.onExecuted=function(data){
+        exec?.call(this,data);
+        const name=data?.rv_saved?.[0],m=data?.rv_preview?.[0]||data?.rv_meta?.[0];
+        if(!m&&!name)return;
+        current=m||{};offset=current.start||0;
+        player.pause();original.pause();player.onerror=null;
+        for(const v of [player,original]){v.removeAttribute("src");v.load();}
+        isFrame=current.preview==="frame";
+        views.disabled=!isFrame;views.value="Swapped";
+        toggle.disabled=!current.source;
+        if(toggle.disabled)compare=false;
+        image.hidden=!isFrame;player.hidden=isFrame;
+        if(isFrame){
+            views.onchange();before.src=endpoint("temp",current.file.replace(".mp4","_source.png"));
+        }else{
+            if(current.source){
+                original.onerror=()=>{original.onerror=null;original.src=endpoint("proxy",current.source);};
+                original.src=url("play",current.source);
+            }
+            if(name){
+                player.onerror=()=>{player.onerror=null;player.src=endpoint("proxy","output/"+name);};
+                player.src=url("play","output/"+name);
+            }else player.src=endpoint("temp",current.file);
+        }
+        if(current.batch&&name)localStorage.setItem("rv13.done."+current.batch,name);
+        status.title=status.textContent=name||("Preview · "+offset.toFixed(3)+" s · "+current.frames+" frames");
+        const perf=current.stats||{};
+        stats.textContent=JSON.stringify({...perf,encoder:current.export?.actual_encoder,frames:current.frames,faces:current.hits},null,2);
+        const swap=upstream(node);
+        if(swap?.rvInfo&&perf.fps)swap.rvInfo.textContent=current.frames+" frames · "+perf.fps+" FPS · "+perf.elapsed+" s";
+        split();
+    };
+}
+
+function mount(node,type) {
+    if(type==="RVSwap")return mountSwap(node);
+    const viewer = type==="RVViewer", save = type==="RVSave";
+    const folder=node.widgets?.find(w=>w.name==="folder");
+    const selected=node.widgets?.find(w=>w.name==="selected");
+    if (!save && (!folder || (!viewer && !selected))) return;
+    const host=el("div"), box=el("div");
+    host.style.cssText="width:100%;height:100%;pointer-events:auto;";
+    host.append(box);
+    box.className="rv-panel";
+    box.dataset.node=type;
+    for (const evt of ["wheel","pointerdown","mousedown","dblclick"]) box.addEventListener(evt,e=>e.stopPropagation());
+    const player=el("video"), status=el("span",save?"Run workflow to save a video":"Loading…");
+    player.controls=true;
+    player.playsInline=true;
+    player.preload="metadata";
+    player.hidden=!save;
+    let dialog, pending, revision=0;
+    const blobs=[];
+    function reset(){
+        ++revision;
+        pending?.abort();
+        player.onerror=null;
+        player.pause();
+        player.removeAttribute("src");
+        player.load();
+        player.hidden=true;
+        for(const b of blobs) URL.revokeObjectURL(b);
+        blobs.length=0;
+    }
+    function play(key,v,auto,blob=null){
+        player.hidden=false;
+        let retried=false;
+        player.onerror=()=>{
+            if(blob || retried){
+                status.textContent="Codec unsupported. Try a server folder or MP4 (H.264).";
+                return;
+            }
+            retried=true;
+            player.src=viewer?url("preview",key,v):endpoint("proxy",key);
+            if(auto) player.play().catch(()=>{});
+        };
+        player.src=blob || url("play",key,v);
+        if(auto) player.play().catch(()=>{});
+    }
+    function expand(){
+        if(dialog?.open) return;
+        dialog=el("dialog");
+        dialog.className="rv-modal";
+        const close=el("button","Close gallery  ×");
+        close.onclick=()=>dialog.close();
+        dialog.append(close,box);
+        document.body.append(dialog);
+        dialog.onclose=()=>{host.append(box);dialog.remove();};
+        dialog.showModal();
+    }
+    const reserve=save?245:viewer?165:200;
+    const minimum=save?340:viewer?290:485;
+    const available=()=>Math.max(minimum,Math.floor((node.size?.[1]||600)-reserve));
+    if(!standalone && !save){
+        const button=node.addWidget("button","Open gallery ↗",null,expand,{serialize:false});
+        button.serialize=false;
+    }
+    const w=node.addDOMWidget("rv_panel","RV_PANEL",host,{
+        serialize:false,hideOnZoom:false,getMinHeight:()=>minimum,getHeight:available
+    });
+    w.computeSize=width=>[width,minimum];
+    function fit(size){
+        if(standalone)return;
+        const h=Math.max(minimum,Math.floor((size?.[1]||node.size[1])-reserve));
+        host.style.height=h+"px";
+        host.style.minHeight=h+"px";
+    }
+    const oldResize=node.onResize;
+    node.onResize=function(size,...args){
+        const result=oldResize?.call(this,size,...args);
+        fit(size);
+        return result;
+    };
+    function resize(){
+        if(standalone)return;
+        if(node.size[0]<325 || node.size[1]<minimum+reserve)
+            node.setSize([Math.max(node.size[0],430),Math.max(node.size[1],save?705:viewer?660:805)]);
+        fit(node.size);
+    }
+    resize();
+    const oldRemove=node.onRemoved;
+    node.onRemoved=function(...args){
+        reset();
+        dialog?.close();
+        return oldRemove?.apply(this,args);
+    };
+    if(save){
+        comparison(node,box,status,player);
+        return {reload:resize};
+    }
+
+    const header=el("header"), up=el("button","↑"), dirs=el("select"), refresh=el("button","↻");
+    const local=el("button","Local folder…"), picker=el("input"), grid=el("main");
+    picker.type="file";
+    picker.webkitdirectory=true;
+    picker.multiple=true;
+    picker.hidden=true;
+    up.title="Parent folder / input / output";
+    refresh.title="Refresh server folder";
+    local.title=viewer?"Play local videos in your browser":"Only the selected clip is copied to input/RVImports";
+    local.onclick=()=>{picker.value="";picker.click();};
+    header.append(up,dirs,refresh,local,picker);
+    box.append(header,grid,status,player);
+    let tools;
+    const changed=()=>{
+        node.setDirtyCanvas?.(true,true);
+        node.graph?.change?.();
+    };
+    function select(folderName,fileName){
+        folder.value=folderName;
+        if(selected) selected.value=fileName;
+        changed();
+    }
+    function highlight(card){
+        grid.querySelector(".rv-selected")?.classList.remove("rv-selected");
+        card.classList.add("rv-selected");
+    }
+    function cardFor(label){
+        const card=el("button");
+        card.title=label;
+        const img=el("img");
+        img.alt="▶";
+        img.loading="lazy";
+        card.append(img,el("span",label));
+        grid.append(card);
+        return {card,img};
+    }
+    function refreshGrid(data){
+        grid.replaceChildren();
+        for(const f of data.files){
+            const {card,img}=cardFor(f.label);
+            img.src=endpoint("thumb",f.key);
+            if(selected.value===f.label)highlight(card);
+            card.onclick=()=>{highlight(card);select(data.key,f.label);status.textContent=f.label;play(f.key,f.v,true);};
+        }
+        tools.fill(data);
+    }
+    async function load(){
+        reset();
+        const current=revision;
+        const key=String(folder.value||"").trim().replaceAll("\\","/").replace(/\/+$/,"");
+        grid.replaceChildren();
+        dirs.replaceChildren(new Option(key||"Choose server folder",""));
+        up.disabled=!key;
+        status.textContent="Loading…";
+        try{
+            tools?.loading();
+            const r=await api.fetchApi((tools?"/rvstudio13/list?":"/rvstudio/list?")+new URLSearchParams({key}),{cache:"no-store"});
+            if(!r.ok) throw Error("HTTP "+r.status);
+            const data=await r.json();
+            if(current!==revision)return;
+            if(tools&&data.key!==folder.value){folder.value=data.key;dirs.options[0].text=data.key;}
+            for(const f of data.folders)dirs.add(new Option(f.label,f.key));
+            status.textContent=data.files.length?data.files.length+" videos":key?"Empty folder · choose another or Local folder…":"Choose input or output above";
+            for(const f of data.files){
+                const {card,img}=cardFor(f.label);
+                img.src=tools?endpoint("thumb",f.key)+"&v="+f.v:url("thumb",f.key,f.v);
+                if(selected?.value===f.label){highlight(card);play(f.key,f.v,false);}
+                card.onclick=()=>{
+                    highlight(card);
+                    if(!viewer) select(data.key??key,f.label);
+                    status.textContent=f.label;
+                    play(f.key,f.v,true);
+                };
+            }
+            tools?.fill(data);
+        }catch(e){
+            if(current===revision)status.textContent="Folder unavailable ("+e.message+"). Try ↑ or Local folder…";
+        }
+    }
+    function change(key){select(key,"");load();}
+    up.onclick=()=>change(String(folder.value||"").split("/").slice(0,-1).join("/"));
+    dirs.onchange=()=>change(dirs.value);
+    refresh.onclick=load;
+
+    picker.onchange=async()=>{
+        tools?.local();
+        const files=Array.from(picker.files).filter(f=>/\.(mp4|m4v|mov|mkv|avi|webm|mpg|mpeg|ts)$/i.test(f.name));
+        reset();
+        const current=revision;
+        grid.replaceChildren();
+        dirs.replaceChildren(new Option("Local · "+(files[0]?.webkitRelativePath.split("/")[0]||"folder"),""));
+        up.disabled=false;
+        if(selected)select("input","");
+        status.textContent=files.length+(viewer?" local videos":" local videos · click to import one clip");
+        const thumbs=[];
+        for(const file of files){
+            const blob=URL.createObjectURL(file);
+            blobs.push(blob);
+            const {card,img}=cardFor(file.name);
+            tools?.decorate(card,{key:file.name,mtime:file.lastModified,size:file.size},blob);
+            thumbs.push([blob,img]);
+            card.onclick=async()=>{
+                highlight(card);
+                play(file.name,"",true,blob);
+                status.textContent=file.name;
+                if(viewer)return;
+                select("input","");
+                pending?.abort();
+                const ctl=pending=new AbortController();
+                status.textContent="Importing to input/RVImports…";
+                try{
+                    const r=await api.fetchApi("/rvstudio/import?"+new URLSearchParams({name:file.name}),{
+                        method:"POST",body:file,headers:{"X-RV-Import":"1"},signal:ctl.signal
+                    });
+                    if(!r.ok)throw Error("HTTP "+r.status);
+                    const data=await r.json();
+                    if(current!==revision || ctl.signal.aborted)return;
+                    select(data.folder,data.selected);
+                    tools?.current(data.folder+"/"+data.selected);
+                    status.textContent="Ready · "+data.selected;
+                    if(player.error)play(data.folder+"/"+data.selected,"",true);
+                }catch(e){
+                    if(!ctl.signal.aborted)status.textContent="Import failed: "+e.message;
+                }
+            };
+        }
+        async function worker(){
+            while(thumbs.length && current===revision){
+                const [src,img]=thumbs.shift();
+                const clip=el("video");
+                clip.muted=true;
+                await new Promise(done=>{
+                    const timeout=setTimeout(done,5000);
+                    clip.onerror=done;
+                    clip.onloadedmetadata=()=>{clip.currentTime=Math.min(.5,clip.duration/3)||0;};
+                    clip.onseeked=()=>{
+                        const c=el("canvas");c.width=448;c.height=252;
+                        const s=Math.min(c.width/clip.videoWidth,c.height/clip.videoHeight);
+                        const x=clip.videoWidth*s,y=clip.videoHeight*s;
+                        c.getContext("2d").drawImage(clip,(448-x)/2,(252-y)/2,x,y);
+                        img.src=c.toDataURL("image/jpeg",.8);
+                        clearTimeout(timeout);done();
+                    };
+                    clip.src=src;
+                });
+                clip.removeAttribute("src");clip.load();
+            }
+        }
+        await Promise.all([worker(),worker()]);
+    };
+    if(!viewer&&!standalone)tools=toolsForLoad(node,{box,header,dirs,grid,player,folder,selected,status,change,load,refreshGrid});
+    const cb=folder.callback;
+    folder.callback=function(...args){cb?.apply(this,args);if(selected)selected.value="";queueMicrotask(load);};
+    const onSelect=selected?.callback;
+    if(selected)selected.callback=function(...args){onSelect?.apply(this,args);queueMicrotask(load);};
+    const reload=()=>{resize();load();};
+    const configure=node.onConfigure;
+    node.onConfigure=function(...args){configure?.apply(this,args);queueMicrotask(reload);};
+    queueMicrotask(reload);
+    return {reload};
+}
+
+if(standalone){
+    const widgets=["folder","selected"].map(name=>{
+        const input=document.getElementById(name);
+        input.value=name==="folder"?"input":"";
+        return {name,get value(){return input.value;},set value(v){input.value=v;}};
+    });
+    mount({widgets,addDOMWidget(name,type,host){
+        host.style.height="78vh";
+        document.getElementById("panel").append(host);
+        return {};
+    }},"RVLoad");
+}else{
+    const instances=new WeakMap();
+    function attach(node,reload=false){
+        const type=node.comfyClass||node.type;
+        if(!["RVLoad","RVViewer","RVSave","RVSwap"].includes(type))return;
+        if(instances.has(node)){
+            if(reload)instances.get(node).reload();
+            return;
+        }
+        if(node.widgets?.some(w=>w.name==="rv_panel"))return;
+        try{
+            const panel=mount(node,type);
+            if(panel)instances.set(node,panel);
+        }catch(error){console.error("[RV Studio 1.3]",type,error);}
+    }
+    app.registerExtension({
+        name:"RVStudio.Studio130",
+        nodeCreated(node){attach(node);},
+        loadedGraphNode(node){queueMicrotask(()=>attach(node,true));},
+        afterConfigureGraph(){for(const node of app.graph?._nodes||[])attach(node,true);},
+        setup(){for(const node of app.graph?._nodes||[])attach(node);}
+    });
+    console.info("[RV Studio 1.3] Gallery extension loaded");
+}
