@@ -131,7 +131,7 @@ async def standalone(request):
 <style>body{color:#eee;background:#101216;font:15px system-ui;max-width:1050px;margin:2vh auto;padding:0 14px}
 input{background:#222;color:white;padding:8px;width:35%}</style>
 <h2>RV Studio 1.2 · Video gallery</h2>
-<p>Za Load Video prepiši vrednosti iz polja ispod u istoimena polja u nodu.</p>
+<p>Copy the folder and selected values below into the matching fields in the Load Video node.</p>
 <label>folder <input id="folder" readonly></label>
 <label>selected <input id="selected" readonly></label>
 <div id="panel" style="margin-top:14px"></div>

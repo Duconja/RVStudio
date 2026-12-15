@@ -1,107 +1,126 @@
-# RV Studio 1.3 za ComfyUI
+# RV Studio 1.3 for ComfyUI
 
-Četiri noda za zamenu lica u videu preko [ReActora](https://github.com/Gourieff/ComfyUI-ReActor). Povezani [workflow](examples/RVStudio.json) koristi Load Video → ReActor FaceSwap → Preview & Save i standardni Load Image. Četvrti node Video Gallery ostaje zaseban kao u 1.2. Nema temporalne stabilizacije ni mešanja susednih frejmova.
+Four ComfyUI nodes for ReActor video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
-## Instalacija iz Git repozitorijuma
+[Download the node pack](https://github.com/DusanDuki77/RVStudio/archive/refs/heads/main.zip) · [Example workflow](examples/RVStudio-Video-Face-Swap.json) · [Installation](#installation)
 
-Ako već koristiš ZIP verziju, prvo ugasi ComfyUI i premesti prethodni folder RVStudio izvan custom_nodes. Iz glavnog ComfyUI foldera na Windowsu pokreni
+## What's included
+
+| Node | What it does |
+| --- | --- |
+| **Load Video** | Browse thumbnails, preview clips on hover, set IN and OUT points, and select a face to follow. |
+| **ReActor FaceSwap** | Swap a face using a reference image or ReActor face model. Preview one frame or a short clip before processing the full selection. |
+| **Preview & Save** | Compare the original and processed video with a split view, inspect masks, and export MP4 with audio. |
+| **Video Gallery** | Browse and play videos independently without running a workflow. |
+
+The example connects the first three nodes and a standard Load Image node. Video Gallery sits separately on the right. The video sockets use the pack's own `RV_VIDEO` type.
+
+## Installation
+
+Start with a working [ComfyUI-ReActor](https://github.com/Gourieff/ComfyUI-ReActor) installation. Test a single image in ReActor first. RV Studio uses its OpenCV, ONNX Runtime, buffalo_l models, and `models/insightface/inswapper_128.onnx`. The supported ReActor layout includes `scripts/reactor_swapper.py`, `reactor_core/inswap.py`, `getAnalysisModel`, and `getFaceSwapModel`. LivePortrait requires PyTorch with support for `weights_only=True`.
+
+Close ComfyUI before updating. If you previously installed a ZIP, move the old RVStudio folder outside `custom_nodes` to avoid duplicate nodes.
+
+### Windows with a virtual environment
+
+From the ComfyUI root folder, run the following commands in Command Prompt.
 
 ```cmd
 git clone https://github.com/DusanDuki77/RVStudio.git custom_nodes\RVStudio
 venv\Scripts\python.exe -m pip install -r custom_nodes\RVStudio\requirements.txt
 ```
 
-Za kasnije ažuriranje Git instalacije koristi `git -C custom_nodes\RVStudio pull --ff-only`. Restartuj ComfyUI, pritisni Ctrl+F5 i prevuci examples/RVStudio.json na platno. Sa GitHub ZIP-om preimenuj raspakovani RVStudio-main u RVStudio. Za detalje o modelima i Windows Portable vidi niže.
+If you use another environment, run the pip command with the Python executable that starts ComfyUI. Avoid installing a second ONNX Runtime package over a working ReActor setup.
 
-## Prva proba
+### Windows Portable or ZIP installation
 
-1. U Load Video klikni na video u input folderu. Za rad bez kopiranja koristi server foldere. Za druge diskove podesi RV_VIDEO_ROOTS. Dugme Local folder uvozi izabrani snimak u input/RVImports.
-2. U standardnom Load Image izaberi referencu. U plejeru prvog noda pauziraj na željenom mestu. Postavi IN i OUT dugmadima ili povlačenjem kraja zelene trake. Time se menjaju start_seconds i duration_seconds u direktno povezanom RVSwap nodu.
-3. Klikni Preview Frame ili Preview Clip (1–3 s). Treći node prikazuje rezultat. Klizač Before / After poredi original levo i rezultat desno. Na probnom frejmu izaberi Swapped, Original, Mask, Overlay ili Occlusion. Occlusion prikazuje XSeg prepreke u poravnatom regionu lica. BiSeNet sam nema XSeg podatke.
-4. Normalan Run obrađuje ceo zadati isečak i čuva ga u output. Preview šalje izdvojeni zahtev u ComfyUI red, obrađuje samo traženi frejm ili kratki klip i koristi temp. Za preview koristi direktne veze između tri RV noda kao u primeru. Ostali izlazni nodovi na platnu se ne pokreću tim dugmadima.
+1. Extract the ZIP and rename `RVStudio-main` to `RVStudio`.
+2. Check that `ComfyUI/custom_nodes/RVStudio/__init__.py` and `web130/studio.js` are in the same package.
+3. For Windows Portable, run [install_windows_portable.bat](install_windows_portable.bat). Otherwise install the requirements using your ComfyUI Python environment.
 
-## Load Video
+Restart ComfyUI, refresh the browser with **Ctrl+F5**, and drag [RVStudio-Video-Face-Swap.json](examples/RVStudio-Video-Face-Swap.json) onto the canvas. For future Git updates, run `git -C custom_nodes/RVStudio pull --ff-only` from the ComfyUI root.
 
-- Pretraga, sortiranje po nazivu, veličini, datumu i trajanju, reprodukcija prelaskom miša, veličina sličica i trajanje na sličici. Zvezdica pamti server folder u pregledaču. Padajući meni čuva i poslednju lokaciju. Server lista se proverava otprilike na 7,5 sekundi. Promene lokalnog foldera sa diska traže novi izbor.
-- Dugmad uz klizač pomeraju za 1 / prosečni FPS. Za VFR izvor to je aproksimacija. Pregled snimka u nepodržanom kodeku može sačekati pravljenje H.264 kopije za pregled u temp.
-- Lock face zatim klik na lice postavlja poziciju i trenutak reference iz ciljnog videa. Ako ReActor ne nađe dovoljno slično lice u nekom frejmu, zadržava original. Ovo zahteva recognition model, može biti sporije i nije nepogrešivo. Unlock face vraća najveće lice. Kod promene kadra proveri izbor. Zaključavanje ima prednost nad optičkim praćenjem.
-- Ctrl ili Shift + klik na server sličice pravi višestruki izbor. Queue selected šalje odvojene zadatke u ComfyUI. Za više identiteta otvori Batch u RVSwap, učitaj spisak slika iz korena input i označi reference. Koristi standardni Load Image bez FACE_MODEL veze. Queue references radi na aktuelnom videu. Queue selected kombinuje izabrane snimke sa izabranim referencama. Za različite snimke zaključavanje lica se isključuje. Vremenski opseg je zajednički.
-- Za nastavak serije ponovi isti izbor. Pregledač na localhost/HTTPS pamti završene zadatke i proverava da li fajl još postoji. Nastavak je na nivou završenog videa. Ako se sadržaj reference promeni pod istim imenom ili je potrebno ponovno renderovanje, koristi Reset completed list. Redom i otkazivanjem upravlja ComfyUI.
+## Try a short clip
 
-## ReActor FaceSwap
+1. In **Load Video**, select a thumbnail and pause on a frame with a clear view of the face. Use **Set IN** and **Set OUT**, or drag either end of the green selection bar. These controls update the directly connected FaceSwap node.
+2. Choose a portrait in **Load Image**. To use a saved identity instead, connect a ReActor `FACE_MODEL` to `face_model`. It takes priority when both inputs are connected.
+3. Start with a three-second selection, source FPS, two parallel frames, **Balanced** expression mode, strength **0.8**, and **Hybrid** masking.
+4. Click **Preview Frame** to check an expression or **Preview Clip** for 1–3 seconds of motion. Use the **Before / After** slider in the third node. Previews use the ComfyUI temp folder and leave your output folder untouched.
+5. Click **Run** to process and save the selected range. Each run creates a uniquely named output.
 
-- Preseti Draft, Fast, Balanced, Quality i Ultra menjaju podešavanja mimike, maski, rezolucije obrade i detalja. Kreni sa Balanced. Quality koristi četiri prolaza, a Ultra devet prolaza INSwappera i LivePortrait. Pixel Boost 512 koristi 16 prolaza. To je obrada poduzoraka, bez povećanja nativne rezolucije modela. Zahteva INSwapper 128 sa izloženom ONNX sesijom.
-- Advanced Quality podešava obnovu, jačinu, usklađivanje boje i prenos fine teksture. Za spoljne modele instaliraj odgovarajuće GFPGAN, CodeFormer ili GPEN BFR 512/1024 ONNX varijante u models/facerestore_models. Očekuju se RGB NCHW ulaz i izlaz od -1 do 1 i opcioni parametar fidelity. Adaptive preskače mala i oštra lica, a ako nema kompatibilnog modela koristi blago lokalno izoštravanje.
-- Mask Settings kontroliše očuvanje usta i očiju, opacity, eroziju i feather. Očuvanje usta i očiju zavisi i od jačine ekspresije.
-- Performance omogućava lokalni keš detekcija i maski. Ključ uključuje sadržaj frejma ili poravnatog isečka i verziju analize. Baza analysis.sqlite ima limit oko 2 GiB. Sličice i metapodaci čuvaju se zasebno. Lokacija je ComfyUI/user/rvstudio_cache ili RV_CACHE_DIR. Keš može sadržati osetljive sličice i podatke o licima. Za čišćenje zatvori ComfyUI pa ukloni taj folder. Isključivanje keša analize sprečava dalju upotrebu baze, bez brisanja starih podataka.
-- Opciono optičko praćenje (isključeno po početnoj postavci) predviđa položaj do četiri sledeća frejma uz proveru greške i ponovnu detekciju. Ne filtrira teksturu ili pokret kroz vreme. Adaptive VRAM je konzervativna procena za ograničavanje broja radnika, bez garancije da je memorija dovoljna. Try NVIDIA decode je opcioni PyAV CUDA režim. Ako početno otvaranje ne uspe vraća se na CPU. Isključi opciju ako drajver prijavi grešku usred videa.
+Preview buttons submit a separate ComfyUI job for the connected RV nodes and their inputs. Keep the direct Load → Swap → Save connections shown in the example. Other output nodes on the canvas do not run during these previews.
 
-## Preview & Save
+## Browse and select videos
 
-- H.264 ili H.265 sa Auto, NVENC ili CPU i kvalitetom 1–40. Manji broj daje viši kvalitet. Server proverava NVENC kratkim testom. Ako nije dostupan koristi CPU. Podešavanja se prosleđuju pri slanju prompta u direktnoj vezi Swap → Save tako da se video enkodira jednom. Koristi jedan Save po Swap nodu. Ako spojiš Load direktno na Save, kopira se izvorni fajl.
-- Automatsko ime uključuje prefiks, video, dostupno ime reference i jedinstvenu oznaku. Isključi auto_name za samo prefiks i oznaku. Opcioni JSON uz video sadrži i relativnu putanju snimka i naziv reference. Proveri sadržaj pre deljenja.
-- Loop, fullscreen, sinhronizovano poređenje i Output za otvaranje foldera su dostupni u Save nodu. Otvaranje foldera radi na lokalnom ComfyUI serveru sa desktopom. Performance prikazuje FPS, trajanje, prosečno vreme poziva faza i broj pogodaka keša. composite_inclusive obuhvata masku i mimiku. Vremena se preklapaju. encoder_feed meri upis u FFmpeg, a VRAM je zauzeće cele kartice na kraju.
+- **Server folders** start at `input` and `output`. Click ↑ to move up a level or ↻ to reload. On Windows, set `set "RV_VIDEO_ROOTS=D:\Clips;E:\Videos"` before starting ComfyUI to add folders without copying files. Other users of the same server can access those folders.
+- **Local folder** lets the browser list videos from your computer. In Load Video and the standalone gallery, clicking a clip copies that clip to `input/RVImports` on your ComfyUI server. Wait for **Ready**. In Video Gallery, local clips stay in the browser.
+- **Load Video** supports search, sorting by name, date, duration or size, hover playback and adjustable thumbnail sizes. The star saves favorite server folders in your browser. Server lists refresh about every 7.5 seconds. Reselect a local folder to see changes on disk.
+- Drag the bottom-right corner to resize either gallery and its player. **Open gallery** provides a larger view. If only text fields appear, check `/extensions` for `studio.js` and try `/rvstudio/gallery` on your ComfyUI server.
+- Frame stepping uses the average source FPS. Timing is approximate for variable-frame-rate footage. Unsupported browser codecs may require a temporary H.264 preview copy.
+- **Lock face** lets you click a face in the paused video. ReActor compares each detected face against that identity and leaves the frame unchanged if no match passes the threshold. Check the result after cuts. Locking requires a recognition model and takes priority over optical flow. With no lock, the largest face is selected in each frame and the target may change in group shots.
 
-## Instalacija na Windowsu
+## FaceSwap controls
 
-1. Ugasi ComfyUI. Premesti prethodni RVStudio izvan custom_nodes radi čuvanja kopije. Raspakuj ZIP tako da dobiješ `ComfyUI/custom_nodes/RVStudio/__init__.py` i `RVStudio/web130/studio.js`.
-2. Ako je verzija 1.2 radila, zavisnosti su iste. Za novu instalaciju pokreni iz glavnog ComfyUI foldera u CMD-u
-   ```cmd
-   venv\Scripts\python.exe -m pip install -r custom_nodes\RVStudio\requirements.txt
-   ```
-   Za Windows Portable možeš koristiti install_portable.bat. Potrebni su PyTorch sa podrškom za weights_only, OpenCV i ONNX Runtime iz ComfyUI i ReActor okruženja. Nemoj instalirati drugi ONNX Runtime preko postojećeg samo zbog ovog ažuriranja.
-3. Proveri da ReActor radi na slikama. Neophodni su buffalo_l i `models/insightface/inswapper_128.onnx`. Podržana je ReActor struktura sa scripts/reactor_swapper.py, reactor_core/inswap.py, getAnalysisModel i getFaceSwapModel. REACTOR_PATH i RV_INSWAPPER mogu zadati drugu lokaciju.
-4. Pokreni ComfyUI, osveži sa Ctrl+F5 i otvori JSON. Izaberi video i referentnu sliku ili odveži Load Image i poveži ReActor FACE_MODEL. Ako su oba povezana, FACE_MODEL ima prednost. Bez Lock face opcije obrađuje se najveće lice po frejmu. Kod više ljudi izbor osobe može da se promeni. Frejm bez detekcije ostaje neizmenjen.
+| Setting | Behavior |
+| --- | --- |
+| Start and duration | Times are in seconds. A duration of 0 processes the rest of the video. |
+| FPS | 0 uses the average source FPS. Higher output rates repeat frames without motion interpolation. |
+| Parallel frames | 1–8 workers. Frames are written in order. |
+| Balanced | An ONNX MediaPipe model estimates 478 landmarks on both faces. Selected eyelid, eyebrow and lip contours guide local corrections. If the mesh cannot find a face, geometric correction is skipped. |
+| LivePortrait | Transfers expression from the original frame while retaining appearance and pose from the swapped face. Uses CUDA FP16 autocast when available or slower CPU FP32. |
+| Off | Uses the ReActor result with the selected mask. |
+| Expression strength | 0 disables correction. Higher values transfer more expression and preserve more detail inside the mouth and around the eyes. Lower it if too much of the original identity returns. |
+| Hybrid | Combines BiSeNet facial regions with XSeg visibility to reduce changes to objects covering the face. |
+| BiSeNet | Uses regional masking alone. Useful for comparisons or when XSeg is unavailable. |
 
-## Prva proba na RTX 3060 12 GB
+**Advanced Quality** includes restoration, blending strength, color matching and texture transfer. Put compatible GFPGAN, CodeFormer or GPEN BFR 512/1024 ONNX models in `models/facerestore_models`. The node expects RGB NCHW input and output in the range −1 to 1, with an optional fidelity parameter. Adaptive skips small or sharp faces and uses local sharpening if a compatible model is missing.
 
-Počni sa 3 sekunde, fps 0, parallel_frames 2, Balanced, expression_strength 0.8 i Hybrid. Proveri govor, treptanje i prelazak ruke preko lica. Za poređenje ponovi isti isečak sa LivePortrait. Za procenu brzine sačekaj učitavanje modela i uporedi frame/s u konzoli. Ako nedostaje VRAM, spusti parallel_frames na 1 i po potrebi pokreni ComfyUI sa RV_MASK_CPU=1. Kod LivePortraita se samo jedan frejm odjednom generiše kroz PyTorch, dok ReActor i priprema drugih frejmova mogu raditi paralelno.
+**Presets** range from Draft to Ultra. Quality uses four INSwapper passes per frame. Ultra uses nine passes and LivePortrait. Pixel Boost 512 uses 16 passes. Pixel Boost processes subpixel samples with the native 128 model and requires access to its ONNX session.
 
-| Opcija | Funkcija |
-|---|---|
-| start_seconds, duration_seconds | Početak i dužina isečka. Dužina 0 ide do kraja. |
-| fps | 0 koristi prosečan FPS izvora. Pri povećanju FPS-a frejmovi se ponavljaju. |
-| parallel_frames | 1–8 radnih niti, redosled upisa je očuvan. |
-| Balanced | MediaPipe Face Landmarker u ONNX formatu traži 478 tačaka na originalu i zameni. Odabrane konture kapaka, obrva i usana lokalno podešavaju geometriju. Ako mreža ne prepozna lice, preskače se geometrijska korekcija. |
-| LivePortrait | Originalni frejm daje ekspresiju, zamenjeno lice daje izgled i pozu. Modeli za pokret, izgled, stitching, warping i generisanje rade na poravnatom licu. Koristi CUDA uz FP16 autocast kada je dostupna ili znatno sporiji CPU FP32. |
-| Off | Standardna ReActor mimika sa odabranom maskom. |
-| expression_strength | 0 isključuje korekciju. Veća vrednost jače prenosi mimiku i čuva više originalne unutrašnjosti usta i detalja očiju. Smanji ako se vrati previše originalnih crta. |
-| Hybrid | BiSeNet ograničava delove lica, a XSeg smanjuje zamenu na zaklonjenim mestima. |
-| BiSeNet | Samo regionalna maska. Korisno za poređenje i za računare bez XSeg modela. |
+**Mask Settings** adjust mouth and eye preservation, opacity, erosion and feathering. In Preview Frame, select Swapped, Original, Mask, Overlay or Occlusion. Occlusion shows XSeg obstacles inside the aligned face region and requires Hybrid mode.
 
-Treći izlaz `first_mask` je MASK prvog obrađenog frejma. Poveži ga na **Convert Mask to Image → Preview Image**. Belo daje prednost zameni, crno čuva original. Ako u prvom frejmu nema lica, maska je crna. Za pregled zaklanjanja postavi start_seconds na trenutak prepreke. Maska pokazuje završno mešanje nakon ReActora. Tanki predmeti, profili, pokreti i loše svetlo mogu izazvati greške ili treperenje. Korekcije se računaju po frejmu bez vremenskog filtriranja.
+To inspect the first processed frame separately, connect `first_mask` to **Convert Mask to Image → Preview Image**. White favors the swap and black preserves the original. A frame with no detected face gives a black mask. Thin objects, profiles and poor lighting can still cause artifacts. The pipeline applies no temporal smoothing.
 
-## Modeli i preuzimanje
+## Performance and batch processing
 
-Pri prvom pokretanju izabranog režima RV Studio automatski preuzima nedostajuće dodatne težine sa GitHuba i Hugging Facea u ComfyUI models. Proverava SHA-256 pre čuvanja. Video i slika se ne šalju tim servisima. Preuzimanje može potrajati pre prve trake napretka. Kod greške dobijaš putanju i URL. Za isključivanje preuzimanja postavi `set RV_OFFLINE=1` pre pokretanja ComfyUI.
+- The analysis cache stores detections and masks independently of the source identity. Its keys include frame or crop content and analysis settings. The SQLite database is limited to about 2 GiB. Thumbnails and metadata are stored separately under `ComfyUI/user/rvstudio_cache` or `RV_CACHE_DIR`. These files can contain sensitive imagery and facial data. Close ComfyUI before removing the cache directory. Disabling analysis caching leaves existing data on disk.
+- Optional optical flow tracking predicts positions for up to four frames between detections. It is off by default. **Limit workers by VRAM** uses a heuristic. If memory runs low, reduce parallel frames to 1 or start ComfyUI with `RV_MASK_CPU=1`. LivePortrait generates one frame at a time while other stages can process frames in parallel.
+- **Try NVIDIA decode** enables PyAV CUDA decoding. If opening the stream fails, the node retries on CPU. Disable it if your driver fails during playback.
+- Use **Ctrl** or **Shift** while clicking server thumbnails, then click **Queue selected**. Each video runs as a separate ComfyUI job. All selected videos share the time range. Face locking is cleared for multi-video jobs.
+- For multiple identities, open **Batch** in FaceSwap and choose images from the root of `input`. Use the standard Load Image node with the FACE_MODEL socket disconnected. **Queue references** processes the current video. **Queue selected** combines selected videos and references.
+- To resume a batch, repeat the selection. On localhost or HTTPS, the browser remembers completed jobs and checks that saved files still exist. A partially rendered video starts over. Use **Reset completed list** after replacing a reference under the same name or to repeat a batch. It leaves saved files intact.
 
-- U `models/face_parsing` traži se redom bisenet_resnet_18.onnx, bisenet_resnet18.onnx ili resnet18.onnx. RV_PARSER može biti puna putanja do konkretnog modela. Ako model nedostaje, preuzima se referentni BiSeNet iz FaceFusion paketa (53 MB).
-- Podrazumevani raspored je 19 klasa, koža 1, obrve 2 i 3, oči 4 i 5, naočare 6, nos 10, unutrašnjost usta 11, usne 12 i 13. Ako dokumentacija tvog modela izričito navodi nos 2 i naočare 3, pre pokretanja postavi `set RV_LABELS=legacy`. Poznata SHA-256 vrednost referentnog modela uvek bira standard. Sam naziv ne može potvrditi raspored nepoznatog modela.
-- Hybrid dodaje `models/face_parsing/xseg_1.onnx` (oko 71 MB). Maskiranje bira CUDAExecutionProvider ako je dostupan, inače CPU. U konzoli se vidi izabrani provider.
-- Balanced dodaje `models/rvstudio/mesh.onnx` (oko 5 MB). Nije potrebna posebna MediaPipe Python instalacija.
-- LivePortrait dodaje oko 522 MB u `models/liveportrait/base_models` i `models/liveportrait/retargeting_models`. Datoteke su navedene u weights.json. Podržane su navedene originalne PyTorch težine. Drugačije ONNX i safetensors varijante nisu zamenljive.
+## Export
 
-Ako želiš da unapred preuzmeš sve dodatne modele, iz glavnog foldera standardne ComfyUI instalacije pokreni
+Select H.264 or H.265, then Auto, NVENC or CPU. Quality ranges from 1 to 40. Lower numbers give higher quality. The server probes NVENC and falls back to CPU if unavailable. Use one directly connected Save node per Swap node so the encoder settings can be applied in a single pass. Connecting Load directly to Save copies the source file.
+
+Processed MP4 files include the first audio track as AAC when available. Automatic names include the prefix, source video, available reference name and a unique suffix. Disable `auto_name` for a prefix and suffix only. Optional JSON sidecars include the relative video path and reference name. Review them before sharing.
+
+The Save node provides loop playback, fullscreen and synchronized comparison. **Output** opens the output folder on a local ComfyUI server with a desktop. **Performance** reports FPS, elapsed time, average stage times and cache hits. Stage timings overlap. The composite time includes masking and expression work. Encoder feed measures writes to FFmpeg. Reported VRAM usage covers the whole GPU at the end of processing.
+
+## Additional models
+
+RV Studio downloads missing optional weights from GitHub and Hugging Face when the selected mode first needs them. It checks SHA-256 before saving. Your video and portrait are not sent to those services. Downloads may take time before frame progress begins. Set `RV_OFFLINE=1` before starting ComfyUI to disable downloads.
+
+| Model | Location and approximate download |
+| --- | --- |
+| BiSeNet | Searches `models/face_parsing` for `bisenet_resnet_18.onnx`, `bisenet_resnet18.onnx` or `resnet18.onnx`. Downloads the reference model if missing, 53 MB. |
+| XSeg | `models/face_parsing/xseg_1.onnx`, 71 MB for Hybrid. |
+| MediaPipe mesh | `models/rvstudio/mesh.onnx`, 5 MB for Balanced. No separate MediaPipe Python installation is required. |
+| LivePortrait | About 522 MB in `models/liveportrait/base_models` and `models/liveportrait/retargeting_models`. Use the original PyTorch weights listed in [weights.json](weights.json). |
+
+Set `REACTOR_PATH`, `RV_INSWAPPER` or `RV_PARSER` to override the ReActor folder, swap model or parser path. The standard 19-class parser uses skin 1, eyebrows 2–3, eyes 4–5, glasses 6, nose 10, mouth interior 11 and lips 12–13. Use `RV_LABELS=legacy` only if your model documents nose 2 and glasses 3. The known reference model always uses the standard layout. The console reports the active mask provider.
+
+To download all additional models in advance from a standard ComfyUI installation, run the following command from the ComfyUI root. For custom model paths, use the node's automatic downloads instead.
+
 ```cmd
 venv\Scripts\python.exe custom_nodes\RVStudio\assets.py --liveportrait
 ```
-Kod prilagođenog models foldera koristi automatsko preuzimanje unutar noda.
 
-## Video galerije
+## Testing and credits
 
-Prevuci donji desni ugao noda. Plejer i sličice u **Load Video** i **Video Gallery** prilagođavaju se raspoloživom prostoru, uz očuvanje proporcija snimka. Dugme Open gallery otvara veći prikaz. Strelica ↑ ide nivo iznad, ↻ ponovo učitava folder. Video Gallery radi i bez Queue.
+Run `python tests/smoke.py` from the RVStudio directory in your ComfyUI environment. The offline test uses synthetic video to check registration, workflow connections, frame selection, previews, audio, export, caching and Pixel Boost sample assembly.
 
-Local folder prikazuje snimke iz pregledača. U četvrtom nodu ostaju lokalni. U prvom nodu i samostalnoj galeriji klik šalje samo izabrani snimak tvom ComfyUI serveru u input/RVImports. Sačekaj Ready. Za snimke koji su već na serveru koristi izbor foldera iz menija. Podrazumevani server folderi su input i output. Dodatne lokacije na Windowsu možeš zadati pre pokretanja ComfyUI sa `set "RV_VIDEO_ROOTS=D:\Klipovi;E:\Video"`. One su dostupne korisnicima tog servera. Za kodeke koje pregledač ne podržava koristi server folder i FFmpeg pregled.
+Expression and mask models were tested on CPU. Video integration tests used a simulated ReActor swap. Gallery tests used ComfyUI frontend 1.61.20 with a simulated backend. A full Windows installation, RTX 3060 CUDA processing and NVENC have not been verified in that test environment.
 
-Preview & Save čuva MP4 i prvu audio traku kao AAC ako postoji. Svako izvršavanje ovog noda čuva novo ime sa prefiksom. Ako se vide samo tekstualna polja, proveri /extensions za studio.js i otvori /rvstudio/gallery na svom ComfyUI serveru.
-
-## Izvori i provera
-
-LivePortrait moduli u lp/ potiču iz [KwaiVGI/LivePortrait](https://github.com/KwaiVGI/LivePortrait/tree/main/src/modules), MIT licenca u lp/LICENSE. [Težine](https://huggingface.co/KlingTeam/LivePortrait), [MediaPipe ONNX](https://huggingface.co/senty-au/face_landmarks_detector-ONNX), [BiSeNet i XSeg](https://github.com/facefusion/facefusion-assets/releases/tag/models-3.1.0) imaju sopstvene uslove korišćenja. Težine se preuzimaju odvojeno.
-
-Provereni su stvarni modeli za ekspresiju i masku na CPU-u. Test video toka je koristio simuliranu ReActor zamenu. Testovi galerija su koristili ComfyUI frontend 1.61.20 sa simuliranim ostatkom servera. CUDA na RTX 3060 i kompletna Windows instalacija nisu testirane ovde.
-
-
-## Provere i ograničenja
-
-Pokreni `python tests/smoke.py` iz foldera RVStudio u ComfyUI okruženju. Test koristi generisani video i proverava registraciju, workflow, izdvajanje frejma, klip, zvuk, izvoz, pregledačke fajlove, keš i sastavljanje poduzoraka. Ne preuzima težine i ne pokreće ReActor. Fajlovi pod lp/ sadrže licencu originalnih LivePortrait modula. Koristi snimke i identitete za koje imaš dozvolu.
+LivePortrait modules in `lp/` come from [KwaiVGI/LivePortrait](https://github.com/KwaiVGI/LivePortrait/tree/main/src/modules) under the [MIT license](lp/LICENSE). [LivePortrait weights](https://huggingface.co/KlingTeam/LivePortrait), [MediaPipe ONNX](https://huggingface.co/senty-au/face_landmarks_detector-ONNX) and [BiSeNet and XSeg](https://github.com/facefusion/facefusion-assets/releases/tag/models-3.1.0) have their own terms. Model weights are downloaded separately. Use footage and likenesses you have permission to use.

@@ -41,7 +41,7 @@ def main(tmp):
     from rv_test import pipeline, library, quality, performance
 
     assert len(package.NODE_CLASS_MAPPINGS) == 4
-    flow = json.loads((ROOT / "examples" / "RVStudio.json").read_text())
+    flow = json.loads((ROOT / "examples" / "RVStudio-Video-Face-Swap.json").read_text())
     nodes = {n["id"]: n for n in flow["nodes"]}
     assert not nodes[5]["inputs"] and nodes[5]["type"] == "RVViewer"
     for i, a, b, c, d, t in flow["links"]:
