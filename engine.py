@@ -14,9 +14,23 @@ from .paths import find_reactor
 
 
 from .expressions import Masks, Balanced
+from .stability import settings, mouth_guard, History
 
 
-def composite(frame, swapped, face, points, masks, method, strength, cfg, stats):
+def composite(
+    frame,
+    swapped,
+    face,
+    points,
+    masks,
+    method,
+    strength,
+    cfg,
+    stats,
+    opt,
+    parse_lips,
+    history,
+):
     matrix, _ = cv2.estimateAffinePartial2D(
         np.asarray(face.kps, np.float32), points * 2
     )
@@ -24,16 +38,15 @@ def composite(frame, swapped, face, points, masks, method, strength, cfg, stats)
         return frame, False, None
     original = cv2.warpAffine(frame, matrix, (256, 256))
     with stats.stage("mask"):
-        alpha, inner, eyes, visible = masks(original)
+        alpha, inner, eyes, visible, lips = masks(original)
+    support = alpha.copy()
     erode = int(cfg.get("erode", 0))
     if erode:
         alpha = cv2.erode(alpha, np.ones((erode * 2 + 1,) * 2, np.uint8))
     feather = float(cfg.get("feather", 0))
     if feather:
         alpha = np.minimum(visible, cv2.GaussianBlur(alpha, (0, 0), feather))
-    alpha *= float(cfg.get("opacity", 1))
-    if not np.any(alpha > 0.05):
-        return frame, True, None
+    alpha = np.minimum(alpha, np.clip(support * 3, 0, 1))
     # Transform only the change introduced by the expression pass. Retain
     # native-resolution ReActor details and untouched background outside it.
     delta = None
@@ -49,6 +62,33 @@ def composite(frame, swapped, face, points, masks, method, strength, cfg, stats)
             0,
             1,
         )
+    generated = lips
+    if opt["dual"] and opt["protection"] != "Normal":
+        with stats.stage("dual_parse"):
+            if delta is None:
+                candidate = cv2.warpAffine(swapped, matrix, (256, 256))
+            else:
+                candidate = np.clip(base + delta, 0, 255).astype(np.uint8)
+            generated = parse_lips(candidate)
+    aligned = cv2.transform(face.kps[None], matrix)[0]
+    guard = mouth_guard(
+        lips, generated, np.minimum(visible, np.minimum(1, support * 3)), aligned, opt
+    )
+    cap = np.minimum(np.minimum(visible, 1 - guard), np.clip(support * 3, 0, 1))
+    alpha *= 1 - guard
+
+    def finalize():
+        a = alpha
+        if history is not None:
+            with stats.stage("temporal"):
+                a = history.apply(original, face.kps, alpha, cap)
+        a = np.minimum(a, cap) * float(cfg.get("opacity", 1))
+        return paste(frame, swapped, matrix, delta, a, visible, cfg)
+
+    return finalize if history is not None else finalize()
+
+
+def paste(frame, swapped, matrix, delta, alpha, visible, cfg):
     inv = cv2.invertAffineTransform(matrix)
     corners = cv2.transform(np.float32([[[0, 0], [256, 0], [256, 256], [0, 256]]]), inv)
     x, y, w, h = cv2.boundingRect(corners)
@@ -145,7 +185,10 @@ def prepare(
             return largest(analysis.get(img))
 
     print(f"[RV] Expression {mode} | strength {strength} | occlusion {occlusion}")
-    masks = Masks(root, occlusion == "Hybrid")
+    opt = settings(cfg)
+    masks = Masks(root, occlusion == "Hybrid", opt)
+    history = History(opt["history"]) if opt["temporal"] and opt["history"] else None
+    print("[RV] Mask protection", opt)
     method = None
     if strength > 0 and mode == "LivePortrait":
         from .portrait import Portrait
@@ -163,11 +206,11 @@ def prepare(
 
     restore = Restore(root, cfg.get("restore", "Off"))
     factor = int(cfg.get("boost", 128))
-    # Keep detection and mask data independent of the reference identity.
+    # Swapped lip masks use a separate key based on the actual corrected crop.
     det_files = sorted((root / "insightface" / "models" / "buffalo_l").glob("*.onnx"))
     version = [(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in det_files]
     cache = Cache(
-        f"RV13.1|{version}|{masks.version}|{masks.standard}|{occlusion}|{type(detector)}",
+        f"RV14|{opt['soft']}|{opt['edge']}|{opt['sensitivity']}|{version}|{masks.version}|{masks.standard}|{occlusion}|{type(detector)}",
         stats,
         cfg.get("cache", True),
     )
@@ -220,8 +263,16 @@ def prepare(
 
         data = cache.get("mask", crop, calculate)
         return (
-            np.frombuffer(data, np.uint8).reshape(4, 256, 256).astype(np.float32) / 255
+            np.frombuffer(data, np.uint8).reshape(5, 256, 256).astype(np.float32) / 255
         )
+
+    def parse_lips(candidate):
+        def calculate():
+            lips = masks.parse(candidate, mouth_only=True)
+            return np.rint(lips.clip(0, 1) * 255).astype(np.uint8).tobytes()
+
+        data = cache.get("lips", candidate, calculate)
+        return np.frombuffer(data, np.uint8).reshape(256, 256).astype(np.float32) / 255
 
     def process(item):
         img, kps = item if isinstance(item, tuple) else (item, detect(item))
@@ -246,10 +297,30 @@ def prepare(
                 result = restore(result, kps, cfg.get("visibility", 0.4))
         with stats.stage("composite_inclusive"):
             return composite(
-                img, result, face, points, cached_masks, method, strength, cfg, stats
+                img,
+                result,
+                face,
+                points,
+                cached_masks,
+                method,
+                strength,
+                cfg,
+                stats,
+                opt,
+                parse_lips,
+                history,
             )
 
     if cfg.get("tracking") and locked is None:
         process.plan = Track(detect)
+    if history is not None:
+
+        def finalize(result):
+            if callable(result):
+                return result()
+            history.reset()
+            return result
+
+        process.finalize = finalize
     process.close = cache.close
     return process

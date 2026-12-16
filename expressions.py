@@ -37,47 +37,99 @@ def blur(x,sigma):
 
 
 class Masks:
-    def __init__(self,root,hybrid):
-        path=bisenet(root)
-        self.version=digest(path)
-        self.net=Network(path)
-        self.xseg=Network(ensure(root,"face_parsing/xseg_1.onnx")) if hybrid else None
-        layout=os.getenv("RV_LABELS","standard").lower()
-        if layout not in ("standard","legacy"):raise ValueError("RV_LABELS must be standard or legacy")
-        if self.version==BIS:
-            layout="standard"
+    def __init__(self, root, hybrid, opt):
+        self.opt = opt
+        path = bisenet(root)
+        self.version = digest(path)
+        self.net = Network(path)
+        self.xseg = (
+            Network(ensure(root, "face_parsing/xseg_1.onnx")) if hybrid else None
+        )
+        layout = os.getenv("RV_LABELS", "standard").lower()
+        if layout not in ("standard", "legacy"):
+            raise ValueError("RV_LABELS must be standard or legacy")
+        if self.version == BIS:
+            layout = "standard"
         else:
             print("[RV] Unverified BiSeNet layout. Check the label map in README.")
-        print("[RV] BiSeNet labels:",layout)
-        self.standard=layout=="standard"
-        self.keep=[1,2,3,4,5,10,11,12,13] if self.standard else [1,2,4,5,6,7,10,11,12]
-        self.inner=11 if self.standard else 10
-        self.size=tuple(n if isinstance(n,int) and n>0 else 512 for n in self.net.inp.shape[2:][::-1])
-        self.kernel=np.ones((3,3),np.uint8)
+        print("[RV] BiSeNet labels:", layout)
+        self.standard = layout == "standard"
+        self.keep = (
+            [1, 2, 3, 4, 5, 10, 11, 12, 13]
+            if self.standard
+            else [1, 2, 4, 5, 6, 7, 10, 11, 12]
+        )
+        self.inner = 11 if self.standard else 10
+        self.size = tuple(
+            n if isinstance(n, int) and n > 0 else 512
+            for n in self.net.inp.shape[2:][::-1]
+        )
+        self.kernel = np.ones((3, 3), np.uint8)
 
-    def __call__(self,crop):
-        rgb=cv2.resize(crop,self.size)[:,:,::-1].astype(np.float32)/255
-        rgb-=np.float32([.485,.456,.406])
-        rgb/=np.float32([.229,.224,.225])
-        out=self.net.run(rgb.transpose(2,0,1)[None])[0]
-        if out.ndim!=4 or out.shape[1]!=19:
+    def parse(self, crop, mouth_only=False):
+        rgb = cv2.resize(crop, self.size)[:, :, ::-1].astype(np.float32) / 255
+        rgb -= np.float32([0.485, 0.456, 0.406])
+        rgb /= np.float32([0.229, 0.224, 0.225])
+        out = self.net.run(rgb.transpose(2, 0, 1)[None])[0]
+        if out.ndim != 4 or out.shape[1] != 19:
             raise ValueError(f"Expected BiSeNet [1,19,H,W], received {out.shape}")
-        labels=out[0].argmax(0).astype(np.uint8)
-        def region(ids):
-            return cv2.resize(np.isin(labels,ids).astype(np.float32),(256,256),interpolation=cv2.INTER_AREA)
-        skin=region(self.keep)
-        alpha=blur(cv2.erode(skin,self.kernel),3.0)*skin
+        logits = out[0].astype(np.float32, copy=False)
+
+        def resize(x):
+            return cv2.resize(x, (256, 256), interpolation=cv2.INTER_AREA)
+
+        if self.opt["soft"]:
+            # Accept both logits and exports with an embedded softmax.
+            if (
+                logits.min() < 0
+                or logits.max() > 1
+                or not np.allclose(logits.sum(0), 1, atol=0.001)
+            ):
+                logits = np.exp(logits - logits.max(0))
+                logits /= logits.sum(0)
+
+            def region(ids):
+                return resize(sum(logits[i] for i in ids)).clip(0,1)
+        else:
+            labels = logits.argmax(0).astype(np.uint8)
+
+            def region(ids):
+                return resize(np.isin(labels, ids).astype(np.float32))
+
+        lips = region([self.inner, self.inner + 1, self.inner + 2])
+        # Restrict false mouth detections to the lower aligned face.
+        lips[:116] = 0
+        if mouth_only:
+            return lips
+        skin = region(self.keep)
+        if self.opt["soft"]:
+            skin = np.clip((skin - 0.08) / 0.82, 0, 1)
+        alpha = cv2.erode(skin, self.kernel)
+        edge = self.opt["edge"]
+        if edge:
+            distance = cv2.distanceTransform(
+                (alpha > 0.45).astype(np.uint8), cv2.DIST_L2, 3
+            )
+            alpha = blur(alpha, 1.0) * np.clip((distance + 0.5) / edge, 0, 1)
+        return alpha, blur(region([self.inner]), 1.5), blur(region([4, 5]), 1.5), lips
+
+    def __call__(self, crop):
+        alpha, inner, eyes, lips = self.parse(crop)
         if self.xseg:
-            visibility=self.xseg.run(crop[None].astype(np.float32)/255)[0].squeeze()
-            if visibility.shape!=(256,256):raise ValueError("Expected XSeg 256x256")
-            visible=np.clip((visibility-.45)/.45,0,1)
-            visibility=np.minimum(visible,blur(cv2.erode(visible,self.kernel),2.0))
-            alpha*=visibility
-        else:visibility=np.ones_like(alpha)
+            visibility = self.xseg.run(crop[None].astype(np.float32) / 255)[0].squeeze()
+            if visibility.shape != (256, 256):
+                raise ValueError("Expected XSeg 256x256")
+            visible = np.clip(
+                (visibility - (0.30 + 0.2 * self.opt["sensitivity"])) / 0.45, 0, 1
+            )
+            visibility = np.minimum(visible, blur(cv2.erode(visible, self.kernel), 2.0))
+            alpha *= visibility
+        else:
+            visibility = np.ones_like(alpha)
         # Fade at the crop boundary, also when a face extends outside the image.
-        edge=np.minimum(np.arange(256),np.arange(255,-1,-1)).astype(np.float32)
-        alpha*=np.clip(np.minimum(edge[:,None],edge[None,:])/10,0,1)
-        return alpha.clip(0,1),blur(region([self.inner]),1.5),blur(region([4,5]),1.5),visibility
+        edge = np.minimum(np.arange(256), np.arange(255, -1, -1)).astype(np.float32)
+        alpha *= np.clip(np.minimum(edge[:, None], edge[None, :]) / 10, 0, 1)
+        return alpha.clip(0, 1), inner, eyes, visibility, lips
 
 
 # Corresponding MediaPipe mesh points, sampled around lids, brows and lips.

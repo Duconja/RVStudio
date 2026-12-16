@@ -13,7 +13,7 @@ from server import PromptServer
 
 WEB_DIRECTORY = "./web130"
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
-print("[RV Studio 1.3] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
+print("[RV Studio 1.4] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
 
 
 class Load:

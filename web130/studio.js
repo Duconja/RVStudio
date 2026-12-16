@@ -343,6 +343,14 @@ function mountSwap(node){
         Quality:["Balanced","Hybrid",256,"Adaptive",.5,.25],
         Ultra:["LivePortrait","Hybrid",384,"Adaptive",.5,.25]
     };
+    const stability={
+        Fast:{dual:false,protection:"Adaptive",margin:3,sensitivity:.6,temporal:false,history:.4,soft:true,edge:2},
+        Balanced:{dual:true,protection:"Adaptive",margin:5,sensitivity:.75,temporal:true,history:.55,soft:true,edge:4},
+        Quality:{dual:true,protection:"Adaptive",margin:7,sensitivity:.85,temporal:true,history:.7,soft:true,edge:6}
+    };
+    const stabilityPreset=selectBox(Object.keys(stability),v=>{
+        update(node,{stability:v,...stability[v]});sync();
+    });
     const fields={};
     const preset=selectBox(["Custom",...Object.keys(presets)],v=>{
         if(!presets[v])return;
@@ -357,15 +365,29 @@ function mountSwap(node){
     for(const [title,items] of Object.entries({
         "Advanced Quality":[["boost","Pixel Boost",128,[128,256,384,512]],["restore","Restoration","Off",["Off","Adaptive","GFPGAN","CodeFormer","GPEN 512","GPEN 1024"]],["visibility","Restoration mix",.4],["color","Color match",0],["texture","Texture",0]],
         "Performance":[["cache","Cache analysis",true],["nvdec","Try NVIDIA decode",false],["tracking","Optical flow tracking",false],["adaptive","Limit workers by VRAM",true]],
+        "Stability & Protection":[
+            ["dual","Dual face parsing",true],
+            ["protection","Mouth protection","Adaptive",["Normal","Adaptive","Preserve Original"]],
+            ["margin","Mouth margin (px)",5,null,20,1],
+            ["sensitivity","Occlusion sensitivity",.75],
+            ["temporal","Temporal mask",true],
+            ["history","Temporal strength",.55,null,.95,.05],
+            ["soft","Soft segmentation",true],
+            ["edge","Edge softness (px)",4,null,16,1]
+        ],
         "Mask Settings":[["mouth","Mouth preservation",.95],["eyes","Eye detail",.34],["opacity","Mask opacity",1],["erode","Erode (px)",0,null,8,1],["feather","Feather",0,null,12,.5]]
     })){
         const details=el("details");details.append(el("summary",title));scroll.append(details);
+        const protection=title==="Stability & Protection";
+        if(protection)details.append(row(el("span","Stability preset"),stabilityPreset,
+            button("Reset",()=>stabilityPreset.onchange(),"Restore this stability preset")));
         for(const [key,label,def,values,max,step] of items){
             const toggle=typeof def==="boolean",value=el("label");
             const field=values?selectBox(values,()=>{}):input(toggle?"checkbox":"range",def,0,max||1,step||.05);
-            fields[key]=()=>{const v=cfg(node)[key]??def;if(toggle)field.checked=v;else field.value=v;value.textContent=values||toggle?"":String(v);};
+            fields[key]=()=>{const v=cfg(node)[key]??stability[stabilityPreset.value]?.[key]??def;if(toggle)field.checked=v;else field.value=v;value.textContent=values||toggle?"":String(v);};
             field.oninput=field.onchange=()=>{
                 const v=toggle?field.checked:typeof def==="number"?+field.value:field.value;
+                if(protection){update(node,{[key]:v});fields[key]();return;}
                 update(node,{[key]:v,preset:"Custom"});fields[key]();preset.value="Custom";
             };
             details.append(row(el("span",label),field,value));
@@ -382,6 +404,7 @@ function mountSwap(node){
     }),refs,button("Queue references",()=>node.rvRun("batch",[])),forget);
     scroll.append(batch);
     const sync=()=>{
+        stabilityPreset.value=cfg(node).stability||"Balanced";
         preset.value=cfg(node).preset||"Custom";Object.values(fields).forEach(f=>f());
     };
     const w=node.addDOMWidget("rv_panel","RV_PANEL",box,{serialize:false,hideOnZoom:false,getMinHeight:()=>315});
@@ -829,7 +852,7 @@ if(standalone){
         try{
             const panel=mount(node,type);
             if(panel)instances.set(node,panel);
-        }catch(error){console.error("[RV Studio 1.3]",type,error);}
+        }catch(error){console.error("[RV Studio 1.4]",type,error);}
     }
     app.registerExtension({
         name:"RVStudio.Studio130",
@@ -838,5 +861,5 @@ if(standalone){
         afterConfigureGraph(){for(const node of app.graph?._nodes||[])attach(node,true);},
         setup(){for(const node of app.graph?._nodes||[])attach(node);}
     });
-    console.info("[RV Studio 1.3] Gallery extension loaded");
+    console.info("[RV Studio 1.4] Gallery extension loaded");
 }

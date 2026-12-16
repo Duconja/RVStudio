@@ -40,6 +40,79 @@ def main(tmp):
     spec.loader.exec_module(package)
     from rv_test import pipeline, library, quality, performance
 
+    from rv_test.stability import History, settings, mouth_guard
+    from rv_test.expressions import Masks
+    from unittest.mock import patch
+    import time
+
+    opts = settings({})
+    assert opts["temporal"] and opts["dual"]
+    assert not settings({"stability": "Fast"})["temporal"]
+    assert settings({"stability": "Fast", "dual": True})["dual"]
+    assert not settings({"stability": "Quality", "soft": False})["soft"]
+    points = np.float32([[90, 100], [166, 100], [128, 135], [99, 184], [157, 184]])
+    clear = np.ones((256, 256), np.float32)
+    lips = np.zeros_like(clear)
+    lips[176:192, 95:161] = 1
+    shifted = np.roll(lips, -25, axis=0)
+    assert not mouth_guard(lips, lips, clear, points, opts).any()
+    guard = mouth_guard(lips, shifted, clear, points, opts)
+    assert guard[152:192, 128].min() == 1 and guard[90, 128] == 0
+    blocked = clear.copy()
+    blocked[170:200, 124:132] = 0
+    assert mouth_guard(lips, lips, blocked, points, opts)[184, 120] == 1
+    assert not mouth_guard(
+        lips, shifted, blocked, points, settings({"protection": "Normal"})
+    ).any()
+    assert (
+        mouth_guard(
+            lips, lips, clear, points, settings({"protection": "Preserve Original"})
+        )[184, 128]
+        == 1
+    )
+
+    history = History(0.6)
+    crop = np.zeros((256, 256, 3), np.uint8)
+    history.apply(crop, points, clear, clear)
+    assert history.apply(crop, points, blocked, blocked)[185, 127] == 0
+    assert 0 < history.apply(crop, points, clear, clear)[185, 127] < 1
+    assert history.apply(255 - crop, points, clear, clear).min() == 1
+    history.reset()
+    assert history.apply(crop, points, blocked, clear)[185, 127] == 0
+
+    parser = Masks.__new__(Masks)
+    probs = np.zeros((1, 19, 4, 4), np.float32)
+    probs[:, 0] = 0.4
+    probs[:, 11] = 0.6
+    parser.size = (4, 4)
+    parser.inner = 11
+    parser.net = SimpleNamespace(run=lambda x: [probs])
+    parser.opt = opts
+    assert np.isclose(parser.parse(crop, True)[180, 128], 0.6)
+    parser.opt = settings({"soft": False})
+    assert parser.parse(crop, True)[180, 128] == 1
+
+    seen = []
+
+    def worker(value):
+        if value == 1:
+            time.sleep(0.03)
+        return value
+
+    def finish(value):
+        seen.append(value)
+        return value
+
+    worker.finalize = finish
+    with patch.object(pipeline, "pixels", lambda x: x):
+        assert list(pipeline.ordered([1, 2, 2, 3], worker, 3, lambda: None)) == [
+            1,
+            2,
+            2,
+            3,
+        ]
+    assert seen == [1, 2, 3]
+
     assert len(package.NODE_CLASS_MAPPINGS) == 4
     flow = json.loads((ROOT / "examples" / "RVStudio-Video-Face-Swap.json").read_text())
     nodes = {n["id"]: n for n in flow["nodes"]}

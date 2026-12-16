@@ -1,4 +1,4 @@
-# RV Studio 1.3 for ComfyUI
+# RV Studio 1.4 for ComfyUI
 
 Four ComfyUI nodes for ReActor video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
@@ -79,11 +79,26 @@ Preview buttons submit a separate ComfyUI job for the connected RV nodes and the
 
 **Mask Settings** adjust mouth and eye preservation, opacity, erosion and feathering. In Preview Frame, select Swapped, Original, Mask, Overlay or Occlusion. Occlusion shows XSeg obstacles inside the aligned face region and requires Hybrid mode.
 
-To inspect the first processed frame separately, connect `first_mask` to **Convert Mask to Image → Preview Image**. White favors the swap and black preserves the original. A frame with no detected face gives a black mask. Thin objects, profiles and poor lighting can still cause artifacts. The pipeline applies no temporal smoothing.
+To inspect the first processed frame separately, connect `first_mask` to **Convert Mask to Image → Preview Image**. White favors the swap and black preserves the original. A frame with no detected face gives a black mask. Thin objects, profiles and poor lighting can still cause artifacts. Use Preview Clip to assess motion. Preview Frame starts without history.
+
+### Stability & Protection
+
+The second node has a separate stability preset. It leaves expression mode, Pixel Boost, restoration and the existing mask settings alone. Existing workflows default to Balanced. Edit any setting after selecting a preset. Reset restores only the selected stability settings.
+
+| Preset | Dual parsing | Temporal strength | Mouth margin | Sensitivity | Edge softness |
+|---|---|---|---|---|---|
+| Fast | Off | Off | 3 px | 0.60 | 2 px |
+| Balanced | On | 0.55 | 5 px | 0.75 | 4 px |
+| Quality | On | 0.70 | 7 px | 0.85 | 6 px |
+
+- **Adaptive** protects the mouth when an obstacle or a mismatch between lip contours is detected. **Preserve Original** always protects the mouth and may reveal some original identity. **Normal** skips this extra protection and its second parser pass. The existing mouth preservation slider still controls expression detail.
+- **Dual face parsing** compares the original and corrected mouth regions. Higher sensitivity increases protection. Use Hybrid for XSeg object detection. Fast with BiSeNet alone has fewer cues for detecting obstacles.
+- **Temporal mask** moves the last mask with optical flow and smooths it in frame order. Stronger history can delay the return of the swap after an object moves away. A missed face resets history. No RGB frames are averaged.
+- **Soft segmentation** uses class probabilities. Edge softness controls the inward fade in the aligned 256 px crop. All three presets enable soft segmentation and Adaptive mouth protection.
 
 ## Performance and batch processing
 
-- The analysis cache stores detections and masks independently of the source identity. Its keys include frame or crop content and analysis settings. The SQLite database is limited to about 2 GiB. Thumbnails and metadata are stored separately under `ComfyUI/user/rvstudio_cache` or `RV_CACHE_DIR`. These files can contain sensitive imagery and facial data. Close ComfyUI before removing the cache directory. Disabling analysis caching leaves existing data on disk.
+- The analysis cache stores original detections and masks separately from corrected lip masks keyed by the processed crop. Its keys include frame or crop content and analysis settings. The SQLite database is limited to about 2 GiB. Thumbnails and metadata are stored separately under `ComfyUI/user/rvstudio_cache` or `RV_CACHE_DIR`. These files can contain sensitive imagery and facial data. Close ComfyUI before removing the cache directory. Disabling analysis caching leaves existing data on disk.
 - Optional optical flow tracking predicts positions for up to four frames between detections. It is off by default. **Limit workers by VRAM** uses a heuristic. If memory runs low, reduce parallel frames to 1 or start ComfyUI with `RV_MASK_CPU=1`. LivePortrait generates one frame at a time while other stages can process frames in parallel.
 - **Try NVIDIA decode** enables PyAV CUDA decoding. If opening the stream fails, the node retries on CPU. Disable it if your driver fails during playback.
 - Use **Ctrl** or **Shift** while clicking server thumbnails, then click **Queue selected**. Each video runs as a separate ComfyUI job. All selected videos share the time range. Face locking is cleared for multi-video jobs.

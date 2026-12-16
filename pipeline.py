@@ -202,6 +202,18 @@ def ordered(frames, process, workers, check):
     queue = deque()
     last = None
     future = None
+    previous = completed = None
+
+    def resolve(job):
+        nonlocal previous, completed
+        if job is not previous:
+            result = job.result()
+            completed = (
+                process.finalize(result) if hasattr(process, "finalize") else result
+            )
+            previous = job
+        return completed
+
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="rv") as pool:
         try:
             for frame in frames:
@@ -214,10 +226,10 @@ def ordered(frames, process, workers, check):
                     last = frame
                 queue.append(future)
                 if len(queue) >= workers + 1:
-                    yield queue.popleft().result()
+                    yield resolve(queue.popleft())
             while queue:
                 check()
-                yield queue.popleft().result()
+                yield resolve(queue.popleft())
         finally:
             for job in queue:
                 job.cancel()
