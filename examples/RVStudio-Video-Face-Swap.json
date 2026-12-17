@@ -1,6 +1,6 @@
 {
-  "last_node_id": 5,
-  "last_link_id": 3,
+  "last_node_id": 7,
+  "last_link_id": 4,
   "nodes": [
     {
       "id": 1,
@@ -129,6 +129,14 @@
           "type": "MASK",
           "links": null,
           "slot_index": 2
+        },
+        {
+          "name": "preview_image",
+          "type": "IMAGE",
+          "links": [
+            4
+          ],
+          "slot_index": 3
         }
       ],
       "properties": {
@@ -207,6 +215,62 @@
       ],
       "color": "#344155",
       "bgcolor": "#222831"
+    },
+    {
+      "id": 6,
+      "type": "RVImageViewer",
+      "pos": [
+        2190,
+        90
+      ],
+      "size": [
+        450,
+        750
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "RVImageViewer"
+      },
+      "widgets_values": [
+        "output"
+      ],
+      "color": "#344155",
+      "bgcolor": "#222831"
+    },
+    {
+      "id": 7,
+      "type": "SaveImage",
+      "pos": [
+        1070,
+        925
+      ],
+      "size": [
+        520,
+        365
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 4
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "SaveImage"
+      },
+      "widgets_values": [
+        "RVPreview"
+      ],
+      "color": "#344155",
+      "bgcolor": "#222831"
     }
   ],
   "links": [
@@ -233,13 +297,21 @@
       4,
       0,
       "RV_VIDEO"
+    ],
+    [
+      4,
+      3,
+      3,
+      7,
+      0,
+      "IMAGE"
     ]
   ],
   "groups": [],
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.57,
+      "scale": 0.49,
       "offset": [
         100,
         45

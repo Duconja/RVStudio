@@ -36,7 +36,7 @@ def resolve(key, video=False):
     return path
 
 
-def listing(key):
+def listing(key, extensions=EXT):
     if not key:
         return {"folders": [{"key": k, "label": f"{k} · {v.name}"} for k,v in roots().items()], "files": []}
     directory = resolve(key)
@@ -47,7 +47,7 @@ def listing(key):
         item = {"key": key+"/"+path.name, "label": path.name}
         if path.is_dir():
             folders.append(item)
-        elif path.suffix.lower() in EXT and path.is_file():
+        elif path.suffix.lower() in extensions and path.is_file():
             item["v"] = str(path.stat().st_mtime_ns)
             files.append(item)
     return {"folders": folders, "files": files}
@@ -181,3 +181,47 @@ async def import_video(request):
         return web.json_response({"folder":"input/RVImports","selected":target.name})
     finally:
         temp.unlink(missing_ok=True)
+
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
+
+
+@lru_cache(maxsize=256)
+def image_thumbnail(path, version):
+    from io import BytesIO
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as source:
+        if source.width * source.height > 64000000:
+            raise ValueError("Image too large for a thumbnail")
+        source.thumbnail((448, 448))
+        thumb = ImageOps.exif_transpose(source).convert("RGBA")
+        buf = BytesIO()
+        thumb.save(buf, format="PNG", compress_level=2)
+        return buf.getvalue()
+
+
+@routes.get("/rvstudio/images/{kind:list|thumb|view}")
+async def images(request):
+    from PIL import Image
+
+    key = request.query.get("key", "")
+    kind = request.match_info["kind"]
+    try:
+        if kind == "list":
+            return web.json_response(await asyncio.to_thread(listing, key, IMAGE_EXT))
+        parent, _, name = key.rpartition("/")
+        if not name or name.startswith(".") or "\\" in name or ":" in name:
+            raise ValueError("Invalid filename")
+        directory = resolve(parent)
+        path = directory / name
+        if path.is_symlink() or path.suffix.lower() not in IMAGE_EXT or not path.is_file():
+            raise ValueError("Invalid image")
+        path.resolve(strict=True).relative_to(directory)
+        headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"}
+        if kind == "view":
+            return web.FileResponse(path, headers=headers)
+        async with slots:
+            data = await asyncio.to_thread(image_thumbnail, path, path.stat().st_mtime_ns)
+        return web.Response(body=data, content_type="image/png", headers=headers)
+    except (KeyError, ValueError, OSError, SyntaxError, Image.DecompressionBombError):
+        raise web.HTTPNotFound()

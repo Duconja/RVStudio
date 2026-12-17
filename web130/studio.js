@@ -40,7 +40,9 @@ style.textContent += `
 .rv-panel {container-type:size}
 .rv-panel main button {padding:4px;min-width:0}
 .rv-panel main img {height:min(16cqw,19cqh);width:100%;object-fit:contain}
-.rv-panel main:has(~ video:not([hidden])) {flex: 0.8 1 0}
+.rv-panel > img.rv-picture {flex:1.2 1 0;min-height:68px;aspect-ratio:auto;object-fit:contain;border-radius:5px;margin:0;background:black}
+.rv-panel > img.rv-picture[hidden]{display:none}
+.rv-panel main:has(~ :is(video,.rv-picture):not([hidden])) {flex: 0.8 1 0}
 .rv-panel video {flex:1.2 1 0}
 @container (max-width:360px) { .rv-panel main {grid-template-columns:repeat(2,minmax(0,1fr))} .rv-panel main img {height:min(23cqw,20cqh)} }
 
@@ -328,6 +330,11 @@ function toolsForLoad(node,ui){
 }
 
 function mountSwap(node){
+    // Workflows saved before 1.5 can restore the old three-slot output array.
+    function ensurePreview(){
+        if(node.outputs?.length===3)node.addOutput("preview_image","IMAGE");
+    }
+    ensurePreview();
     const options=widget(node,"options");
     if(!options)return;
     options.type="converted-widget";options.computeSize=()=>[0,-4];
@@ -410,7 +417,7 @@ function mountSwap(node){
     const w=node.addDOMWidget("rv_panel","RV_PANEL",box,{serialize:false,hideOnZoom:false,getMinHeight:()=>315});
     w.computeSize=width=>[width,315];
     box.style.minHeight="315px";
-    function resize(){if(node.size[1]<575)node.setSize([Math.max(395,node.size[0]),640]);sync();}
+    function resize(){ensurePreview();if(node.size[1]<575)node.setSize([Math.max(395,node.size[0]),640]);sync();}
     const configured=node.onConfigure;
     node.onConfigure=function(...args){configured?.apply(this,args);queueMicrotask(resize);};
     queueMicrotask(resize);
@@ -426,7 +433,7 @@ function mountSwap(node){
     node.rvRun=async(kind,keys=[])=>{
         try{
             const load=upstream(node),save=children(node,"RVSave")[0];
-            if(!load||!save)throw Error("Connect Load → Swap → Save.");
+            if(!load)throw Error("Connect Load Video to FaceSwap.");
             if(kind==="batch"&&!keys.length&&!refs.selectedOptions.length)throw Error("Select reference images first.");
             const p=await app.graphToPrompt();
             const sub={};
@@ -437,7 +444,18 @@ function mountSwap(node){
                 sub[id]=def;
                 for(const arg of Object.values(def.inputs))if(Array.isArray(arg)&&p.output[arg[0]])add(arg[0]);
             }
-            add(save.id);
+            if(save && p.output[save.id])add(save.id);
+            // Only include explicit still-image destinations on the preview socket.
+            if(kind==="frame"){
+                for(const [id,def] of Object.entries(p.output)){
+                    const link=def.inputs?.images;
+                    if(["SaveImage","PreviewImage"].includes(def.class_type) &&
+                        Array.isArray(link) && String(link[0])===String(node.id) && link[1]===3)add(id);
+                }
+            }
+            if(!sub[node.id])throw Error(kind==="frame"?
+                "Connect preview_image to Save Image or video to Preview & Save.":
+                "Connect video to Preview & Save.");
             const selectedRefs=kind==="batch"?Array.from(refs.selectedOptions,o=>o.value):[];
             const src=upstream(node,"source_image");
             if(selectedRefs.length&&(!src||src.type!=="LoadImage"||upstream(node,"face_model")))throw Error("Use Load Image only for multiple references.");
@@ -571,7 +589,8 @@ function comparison(node,box,status,player){
 
 function mount(node,type) {
     if(type==="RVSwap")return mountSwap(node);
-    const viewer = type==="RVViewer", save = type==="RVSave";
+    const pictures = type==="RVImageViewer";
+    const viewer = pictures || type==="RVViewer", save = type==="RVSave";
     const folder=node.widgets?.find(w=>w.name==="folder");
     const selected=node.widgets?.find(w=>w.name==="selected");
     if (!save && (!folder || (!viewer && !selected))) return;
@@ -581,10 +600,15 @@ function mount(node,type) {
     box.className="rv-panel";
     box.dataset.node=type;
     for (const evt of ["wheel","pointerdown","mousedown","dblclick"]) box.addEventListener(evt,e=>e.stopPropagation());
-    const player=el("video"), status=el("span",save?"Run workflow to save a video":"Loading…");
-    player.controls=true;
-    player.playsInline=true;
-    player.preload="metadata";
+    const player=el(pictures?"img":"video"), status=el("span",save?"Run workflow to save a video":"Loading…");
+    if(pictures){
+        player.className="rv-picture";
+        player.alt="Selected image";
+    }else{
+        player.controls=true;
+        player.playsInline=true;
+        player.preload="metadata";
+    }
     player.hidden=!save;
     let dialog, pending, revision=0;
     const blobs=[];
@@ -592,15 +616,20 @@ function mount(node,type) {
         ++revision;
         pending?.abort();
         player.onerror=null;
-        player.pause();
+        if(!pictures)player.pause();
         player.removeAttribute("src");
-        player.load();
+        if(!pictures)player.load();
         player.hidden=true;
         for(const b of blobs) URL.revokeObjectURL(b);
         blobs.length=0;
     }
     function play(key,v,auto,blob=null){
         player.hidden=false;
+        if(pictures){
+            player.onerror=()=>{status.textContent="Cannot display this image in the browser.";};
+            player.src=blob||url("images/view",key,v);
+            return;
+        }
         let retried=false;
         player.onerror=()=>{
             if(blob || retried){
@@ -674,7 +703,7 @@ function mount(node,type) {
     picker.hidden=true;
     up.title="Parent folder / input / output";
     refresh.title="Refresh server folder";
-    local.title=viewer?"Play local videos in your browser":"Only the selected clip is copied to input/RVImports";
+    local.title=pictures?"View local images in your browser":viewer?"Play local videos in your browser":"Only the selected clip is copied to input/RVImports";
     local.onclick=()=>{picker.value="";picker.click();};
     header.append(up,dirs,refresh,local,picker);
     box.append(header,grid,status,player);
@@ -696,7 +725,7 @@ function mount(node,type) {
         const card=el("button");
         card.title=label;
         const img=el("img");
-        img.alt="▶";
+        img.alt=pictures?label:"▶";
         img.loading="lazy";
         card.append(img,el("span",label));
         grid.append(card);
@@ -722,16 +751,16 @@ function mount(node,type) {
         status.textContent="Loading…";
         try{
             tools?.loading();
-            const r=await api.fetchApi((tools?"/rvstudio13/list?":"/rvstudio/list?")+new URLSearchParams({key}),{cache:"no-store"});
+            const r=await api.fetchApi((pictures?"/rvstudio/images/list?":tools?"/rvstudio13/list?":"/rvstudio/list?")+new URLSearchParams({key}),{cache:"no-store"});
             if(!r.ok) throw Error("HTTP "+r.status);
             const data=await r.json();
             if(current!==revision)return;
             if(tools&&data.key!==folder.value){folder.value=data.key;dirs.options[0].text=data.key;}
             for(const f of data.folders)dirs.add(new Option(f.label,f.key));
-            status.textContent=data.files.length?data.files.length+" videos":key?"Empty folder · choose another or Local folder…":"Choose input or output above";
+            status.textContent=data.files.length?data.files.length+(pictures?" images":" videos"):key?"Empty folder · choose another or Local folder…":"Choose input or output above";
             for(const f of data.files){
                 const {card,img}=cardFor(f.label);
-                img.src=tools?endpoint("thumb",f.key)+"&v="+f.v:url("thumb",f.key,f.v);
+                img.src=tools?endpoint("thumb",f.key)+"&v="+f.v:url(pictures?"images/thumb":"thumb",f.key,f.v);
                 if(selected?.value===f.label){highlight(card);play(f.key,f.v,false);}
                 card.onclick=()=>{
                     highlight(card);
@@ -752,21 +781,21 @@ function mount(node,type) {
 
     picker.onchange=async()=>{
         tools?.local();
-        const files=Array.from(picker.files).filter(f=>/\.(mp4|m4v|mov|mkv|avi|webm|mpg|mpeg|ts)$/i.test(f.name));
+        const files=Array.from(picker.files).filter(f=>pictures?/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name):/\.(mp4|m4v|mov|mkv|avi|webm|mpg|mpeg|ts)$/i.test(f.name));
         reset();
         const current=revision;
         grid.replaceChildren();
         dirs.replaceChildren(new Option("Local · "+(files[0]?.webkitRelativePath.split("/")[0]||"folder"),""));
         up.disabled=false;
         if(selected)select("input","");
-        status.textContent=files.length+(viewer?" local videos":" local videos · click to import one clip");
+        status.textContent=files.length+(pictures?" local images":viewer?" local videos":" local videos · click to import one clip");
         const thumbs=[];
         for(const file of files){
             const blob=URL.createObjectURL(file);
             blobs.push(blob);
             const {card,img}=cardFor(file.name);
             tools?.decorate(card,{key:file.name,mtime:file.lastModified,size:file.size},blob);
-            thumbs.push([blob,img]);
+            if(pictures)img.src=blob;else thumbs.push([blob,img]);
             card.onclick=async()=>{
                 highlight(card);
                 play(file.name,"",true,blob);
@@ -843,7 +872,7 @@ if(standalone){
     const instances=new WeakMap();
     function attach(node,reload=false){
         const type=node.comfyClass||node.type;
-        if(!["RVLoad","RVViewer","RVSave","RVSwap"].includes(type))return;
+        if(!["RVLoad","RVViewer","RVImageViewer","RVSave","RVSwap"].includes(type))return;
         if(instances.has(node)){
             if(reload)instances.get(node).reload();
             return;
@@ -852,7 +881,7 @@ if(standalone){
         try{
             const panel=mount(node,type);
             if(panel)instances.set(node,panel);
-        }catch(error){console.error("[RV Studio 1.4]",type,error);}
+        }catch(error){console.error("[RV Studio 1.5]",type,error);}
     }
     app.registerExtension({
         name:"RVStudio.Studio130",
@@ -861,5 +890,5 @@ if(standalone){
         afterConfigureGraph(){for(const node of app.graph?._nodes||[])attach(node,true);},
         setup(){for(const node of app.graph?._nodes||[])attach(node);}
     });
-    console.info("[RV Studio 1.4] Gallery extension loaded");
+    console.info("[RV Studio 1.5] Gallery extension loaded");
 }

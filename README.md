@@ -1,8 +1,8 @@
-# RV Studio 1.4 for ComfyUI
+# RV Studio 1.5 for ComfyUI
 
-Four ComfyUI nodes for ReActor video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
+Five ComfyUI nodes for ReActor video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
-[Download the node pack](https://github.com/DusanDuki77/RVStudio/archive/refs/heads/main.zip) · [Example workflow](examples/RVStudio-Video-Face-Swap.json) · [Installation](#installation)
+[Download the node pack](https://github.com/Duconja/RVStudio/archive/refs/heads/main.zip) · [Example workflow](examples/RVStudio-Video-Face-Swap.json) · [Installation](#installation)
 
 ## What's included
 
@@ -12,8 +12,9 @@ Four ComfyUI nodes for ReActor video face swapping. Browse clips, preview expres
 | **ReActor FaceSwap** | Swap a face using a reference image or ReActor face model. Preview one frame or a short clip before processing the full selection. |
 | **Preview & Save** | Compare the original and processed video with a split view, inspect masks, and export MP4 with audio. |
 | **Video Gallery** | Browse and play videos independently without running a workflow. |
+| **Image Gallery** | Browse image thumbnails and open the selected image in a resizable panel. |
 
-The example connects the first three nodes and a standard Load Image node. Video Gallery sits separately on the right. The video sockets use the pack's own `RV_VIDEO` type.
+The example connects Load Image and Save Image to FaceSwap. Both galleries sit independently on the right. The video sockets use the pack's own `RV_VIDEO` type.
 
 ## Installation
 
@@ -26,7 +27,7 @@ Close ComfyUI before updating. If you previously installed a ZIP, move the old R
 From the ComfyUI root folder, run the following commands in Command Prompt.
 
 ```cmd
-git clone https://github.com/DusanDuki77/RVStudio.git custom_nodes\RVStudio
+git clone https://github.com/Duconja/RVStudio.git custom_nodes\RVStudio
 venv\Scripts\python.exe -m pip install -r custom_nodes\RVStudio\requirements.txt
 ```
 
@@ -45,10 +46,20 @@ Restart ComfyUI, refresh the browser with **Ctrl+F5**, and drag [RVStudio-Video-
 1. In **Load Video**, select a thumbnail and pause on a frame with a clear view of the face. Use **Set IN** and **Set OUT**, or drag either end of the green selection bar. These controls update the directly connected FaceSwap node.
 2. Choose a portrait in **Load Image**. To use a saved identity instead, connect a ReActor `FACE_MODEL` to `face_model`. It takes priority when both inputs are connected.
 3. Start with a three-second selection, source FPS, two parallel frames, **Balanced** expression mode, strength **0.8**, and **Hybrid** masking.
-4. Click **Preview Frame** to check an expression or **Preview Clip** for 1–3 seconds of motion. Use the **Before / After** slider in the third node. Previews use the ComfyUI temp folder and leave your output folder untouched.
+4. Click **Preview Frame** to check an expression or **Preview Clip** for 1–3 seconds of motion. Use the **Before / After** slider in the third node. The example saves the processed still as an RVPreview PNG. Clip previews stay in the temp folder.
 5. Click **Run** to process and save the selected range. Each run creates a uniquely named output.
 
-Preview buttons submit a separate ComfyUI job for the connected RV nodes and their inputs. Keep the direct Load → Swap → Save connections shown in the example. Other output nodes on the canvas do not run during these previews.
+### Save a single preview frame
+
+Connect the fourth FaceSwap output, `preview_image`, directly to the built-in **Save Image** node. The example already includes this connection. Pause Load Video on a frame and click **Preview Frame**. Save Image writes the processed RGB frame at its original dimensions, using the filename prefix you choose. The comparison slider and mask overlay do not affect the PNG. Click ↻ in Image Gallery to see new files in the selected server folder.
+
+**Preview Clip**, batch export and normal runs skip this output. The first three sockets keep their existing order. Use `first_frame` for the first image of a normal video render. Disconnect Save Image to keep frame previews temporary. Preview jobs include only the connected RV pipeline and inputs, plus built-in Save Image or Preview Image nodes directly linked to `preview_image` for a frame test.
+
+### Image Gallery
+
+Choose **RV • Image Gallery** from RV Studio. Use ↑, the folder menu and ↻ to browse server folders, or **Local folder** to browse images on your computer without uploading them. Click a thumbnail to open it. Resize the node or use **Open gallery** for more space. The gallery starts in `output` and uses the same server roots as Video Gallery. These roots now also expose supported images to users of your ComfyUI server.
+
+Supported formats include PNG, JPEG, WebP, GIF, BMP and AVIF, depending on browser and Pillow support. Server thumbnails are limited to 64 megapixel sources.
 
 ## Browse and select videos
 

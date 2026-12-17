@@ -13,7 +13,7 @@ from server import PromptServer
 
 WEB_DIRECTORY = "./web130"
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
-print("[RV Studio 1.4] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
+print("[RV Studio 1.5] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
 
 
 class Load:
@@ -43,8 +43,8 @@ class Load:
 
 class Swap:
     CATEGORY = "RV Studio"
-    RETURN_TYPES = ("IMAGE", "RV_VIDEO", "MASK")
-    RETURN_NAMES = ("first_frame", "video", "first_mask")
+    RETURN_TYPES = ("IMAGE", "RV_VIDEO", "MASK", "IMAGE")
+    RETURN_NAMES = ("first_frame", "video", "first_mask", "preview_image")
     FUNCTION = "swap"
 
     @classmethod
@@ -112,7 +112,14 @@ class Swap:
                     break
         cfg.update(source=source_key,reference=ident,expression_mode=expression_mode,
                    expression_strength=expression_strength,occlusion=occlusion,parallel_frames=parallel_frames)
-        return torch.from_numpy(first).unsqueeze(0),(path,cfg),torch.from_numpy(mask).unsqueeze(0)
+        image = torch.from_numpy(first).unsqueeze(0)
+        if cfg.get("preview") == "frame":
+            preview_image = image
+        else:
+            # Skip only the preview branch during full renders and clip tests.
+            from comfy_execution.graph import ExecutionBlocker
+            preview_image = ExecutionBlocker(None)
+        return image, (path, cfg), torch.from_numpy(mask).unsqueeze(0), preview_image
 
 
 class Save:
@@ -168,6 +175,11 @@ class Viewer:
         return ()
 
 
-NODE_CLASS_MAPPINGS = {"RVLoad":Load, "RVSwap":Swap, "RVSave":Save, "RVViewer":Viewer}
+class ImageViewer(Viewer):
+    """Browser-only image gallery, independent of execution."""
+
+
+NODE_CLASS_MAPPINGS = {"RVLoad":Load, "RVSwap":Swap, "RVSave":Save, "RVViewer":Viewer, "RVImageViewer":ImageViewer}
 NODE_DISPLAY_NAME_MAPPINGS = {"RVLoad":"RV • Load Video", "RVSwap":"RV • ReActor FaceSwap",
-                              "RVSave":"RV • Preview & Save", "RVViewer":"RV • Video Gallery"}
+                              "RVSave":"RV • Preview & Save", "RVViewer":"RV • Video Gallery",
+                              "RVImageViewer":"RV • Image Gallery"}

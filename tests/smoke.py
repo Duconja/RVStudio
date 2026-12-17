@@ -113,10 +113,48 @@ def main(tmp):
         ]
     assert seen == [1, 2, 3]
 
-    assert len(package.NODE_CLASS_MAPPINGS) == 4
+    import asyncio
+    from PIL import Image
+    from rv_test import gallery
+
+    assert len(package.NODE_CLASS_MAPPINGS) == 5
+    assert package.Swap.RETURN_NAMES == (
+        "first_frame",
+        "video",
+        "first_mask",
+        "preview_image",
+    )
+    assert package.Swap.RETURN_TYPES[3] == "IMAGE"
+    Image.new("RGB", (640, 480), "blue").save(tmp / "čaj.PNG")
+    (tmp / "ignore.txt").write_text("skip")
+
+    async def check_gallery():
+        async def get(kind, key):
+            return await gallery.images(
+                SimpleNamespace(match_info={"kind": kind}, query={"key": key})
+            )
+
+        items = json.loads((await get("list", "input")).body)
+        assert [item["label"] for item in items["files"]] == ["čaj.PNG"]
+        assert (await get("thumb", "input/čaj.PNG")).body.startswith(b"\x89PNG")
+        assert isinstance(await get("view", "input/čaj.PNG"), web.FileResponse)
+        for key in (
+            "output/../čaj.PNG",
+            "input/ignore.txt",
+            "output/../temp/x.png",
+        ):
+            try:
+                await get("view", key)
+            except web.HTTPNotFound:
+                continue
+            raise AssertionError(key)
+
+    asyncio.run(check_gallery())
     flow = json.loads((ROOT / "examples" / "RVStudio-Video-Face-Swap.json").read_text())
     nodes = {n["id"]: n for n in flow["nodes"]}
     assert not nodes[5]["inputs"] and nodes[5]["type"] == "RVViewer"
+    assert nodes[6]["type"] == "RVImageViewer" and not nodes[6]["inputs"]
+    assert nodes[7]["type"] == "SaveImage" and [4, 3, 3, 7, 0, "IMAGE"] in flow["links"]
     for i, a, b, c, d, t in flow["links"]:
         assert i in nodes[a]["outputs"][b]["links"]
         assert nodes[c]["inputs"][d]["link"] == i
