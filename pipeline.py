@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, closing, ExitStack
+from contextlib import contextmanager, closing, ExitStack, nullcontext
 from fractions import Fraction
 from pathlib import Path
 from uuid import uuid4
@@ -195,13 +195,21 @@ def samples(container, stream, start, rate, count, check):
 def pixels(frame):
     bgr = frame.to_ndarray(format="bgr24")
     turns = round(getattr(frame, "rotation", 0) / 90)
-    return np.rot90(bgr, turns).copy() if turns else bgr.copy()
+    if turns:
+        return np.rot90(bgr, turns).copy()
+    # Native BGR may alias the decoder's buffer, unlike a format conversion.
+    if frame.format.name != "bgr24" and bgr.flags.writeable and bgr.flags.c_contiguous:
+        return bgr
+    return bgr.copy()
 
 
-def ordered(frames, process, workers, check):
-    if hasattr(process,"group"):
+def ordered(frames, process, workers, check, reader=None):
+    reader = reader or pixels
+    stats = getattr(process, "stats", None)
+    if hasattr(process, "group"):
         from .groups import grouped
-        yield from grouped(frames,process.group,check,pixels)
+
+        yield from grouped(frames, process.group, check, reader)
         return
     queue = deque()
     last = None
@@ -211,7 +219,8 @@ def ordered(frames, process, workers, check):
     def resolve(job):
         nonlocal previous, completed
         if job is not previous:
-            result = job.result()
+            with stats.stage("consumer_wait") if stats else nullcontext():
+                result = job.result()
             completed = (
                 process.finalize(result) if hasattr(process, "finalize") else result
             )
@@ -224,8 +233,20 @@ def ordered(frames, process, workers, check):
                 check()
                 # Several output timestamps may refer to the same decoded image.
                 if frame is not last:
-                    img = pixels(frame)
-                    item = (img, process.plan(img)) if hasattr(process, "plan") else img
+                    raw = reader(frame)
+                    if isinstance(raw, tuple):
+                        img, token = raw
+                        item = (
+                            (img, process.plan(img, token))
+                            if hasattr(process, "plan")
+                            else (img, token, None)
+                        )
+                    else:
+                        item = (
+                            (raw, process.plan(raw))
+                            if hasattr(process, "plan")
+                            else raw
+                        )
                     future = pool.submit(process, item)
                     last = frame
                 queue.append(future)
@@ -253,6 +274,7 @@ def render(
     stats=None,
     notify=None,
 ):
+    requested_at = time.perf_counter()
     cfg = {} if cfg is None else cfg
     process = None
     kind = cfg.get("preview")
@@ -286,18 +308,50 @@ def render(
                 f"\n[RV] {Path(source).name} | {seconds:.3f} s | {total} frames | {float(native):.3f} FPS"
             )
             print(
-                f"[RV] Start {start:.3f} s | {length:.3f} s | {count} frames | {float(rate):.3f} FPS | {cfg.get('processing','Legacy')} x{workers}",
+                f"[RV] Start {start:.3f} s | {length:.3f} s | {count} frames | {float(rate):.3f} FPS | {cfg.get('processing', 'Legacy')} x{workers}",
                 flush=True,
             )
+            cfg["resolution"] = [stream.width, stream.height]
             process = prepare()
+            stamp = None
+            if getattr(process, "frame_keys", False):
+                path = Path(source).resolve()
+                st = path.stat()
+                stamp = (
+                    str(path),
+                    st.st_size,
+                    st.st_mtime_ns,
+                    st.st_ctime_ns,
+                    stream.index,
+                    str(stream.time_base),
+                    cfg.get("hardware_decode", False),
+                )
+
+            def read(f):
+                with stats.stage("bgr_conversion") if stats else nullcontext():
+                    img = pixels(f)
+                if kind == "frame":
+                    save_png(output, "source", img)
+                if stamp is None or f.pts is None:
+                    return img
+                # PTS, source version and a small visual check. Never hash the entire BGR frame.
+                key = repr(
+                    (stamp, f.pts, img.shape, getattr(f, "rotation", 0))
+                ).encode()
+                sample = img[
+                    :: max(1, img.shape[0] // 16), :: max(1, img.shape[1] // 16)
+                ]
+                return img, np.frombuffer(key + sample.tobytes(), dtype=np.uint8)
+
             bar = progress(count)
             began = last = time.perf_counter()
             if stats:
                 stats.started = began
+                stats.sample()
             frames = samples(container, stream, start, rate, count, check)
             if stats:
                 frames = timed_decode(frames, stats)
-            results = ordered(frames, process, workers, check)
+            results = ordered(frames, process, workers, check, read)
             hits = 0
             with (
                 closing(results),
@@ -334,37 +388,66 @@ def render(
                                 ),
                             ):
                                 save_png(output, suffix, im)
-                        pipe = stack.enter_context(
-                            encoder(
-                                source,
-                                output,
-                                frame.shape,
-                                rate,
-                                start,
-                                length,
-                                settings,
-                            )
-                        )
+                        else:
+                            with (
+                                stats.stage("encoder_start") if stats else nullcontext()
+                            ):
+                                pipe = stack.enter_context(
+                                    encoder(
+                                        source,
+                                        output,
+                                        frame.shape,
+                                        rate,
+                                        start,
+                                        length,
+                                        settings,
+                                    )
+                                )
                     if frame.shape != first.shape:
                         raise ValueError("Video resolution changed during the clip.")
+                    if kind != "frame":
+                        with stats.stage("encoder_feed") if stats else nullcontext():
+                            pipe.write(memoryview(np.ascontiguousarray(frame)))
                     now = time.perf_counter()
-                    pipe.write(memoryview(np.ascontiguousarray(frame)))
                     if stats:
-                        stats.ms["encoder_feed"] += (time.perf_counter() - now) * 1000
-                        stats.counts["encoder_feed"] += 1
+                        stats.sample()
                     if notify and (now - last > 0.25 or i + 1 == count):
                         notify(i + 1, count, (i + 1) / max(0.001, now - began))
                         last = now
                     hits += int(found)
                     log.update()
                     bar.update_absolute(i + 1)
+                if kind != "frame":
+                    with stats.stage("encoder_flush") if stats else nullcontext():
+                        stack.close()
             print(f"[RV] Face found in {hits}/{count} frames.")
             if stats:
-                cfg["stats"] = stats.report(count)
+                total_elapsed = time.perf_counter() - requested_at
+                report = stats.report(count, cfg)
+                report.update(
+                    setup_ms=round((began - requested_at) * 1000, 2),
+                    render_s=round(total_elapsed, 4),
+                    render_fps=round(count / total_elapsed, 3),
+                    encoder=settings.get("actual_encoder")
+                    if kind != "frame"
+                    else "PNG",
+                )
+                cfg["stats"] = report
             cfg["hits"] = hits
-            return first, output, preview
+            return (
+                first,
+                output.with_name(output.stem + "_frame.png")
+                if kind == "frame"
+                else output,
+                preview,
+            )
     except BaseException:
         output.unlink(missing_ok=True)
+        if kind == "frame":
+            for suffix in ("frame", "source", "mask", "occ", "overlay"):
+                output.with_name(output.stem + "_" + suffix + ".png").unlink(
+                    missing_ok=True
+                )
         raise
 
     finally:
@@ -398,8 +481,7 @@ def timed_decode(frames, stats):
             frame = next(frames)
         except StopIteration:
             return
-        stats.ms["decode"] += (time.perf_counter() - start) * 1000
-        stats.counts["decode"] += 1
+        stats.record("decode", (time.perf_counter() - start) * 1000)
         yield frame
 
 

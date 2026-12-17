@@ -1,4 +1,4 @@
-# RV Studio 1.6 for ComfyUI
+# RV Studio 1.6.1 for ComfyUI
 
 Five ComfyUI nodes for ReActor video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
@@ -51,7 +51,7 @@ Restart ComfyUI, refresh the browser with **Ctrl+F5**, and drag [RVStudio-Video-
 
 ### Save a single preview frame
 
-Connect the fourth FaceSwap output, `preview_image`, directly to the built-in **Save Image** node. The example already includes this connection. Pause Load Video on a frame and click **Preview Frame**. Save Image writes the processed RGB frame at its original dimensions, using the filename prefix you choose. The comparison slider and mask overlay do not affect the PNG. Click ↻ in Image Gallery to see new files in the selected server folder.
+Connect the fourth FaceSwap output, `preview_image`, directly to the built-in **Save Image** node. The example already includes this connection. Pause Load Video on a frame and click **Preview Frame**. Save Image writes the processed RGB frame at its original dimensions, using the filename prefix you choose. The preview reuses the decoded frame and generates PNGs without starting a video encoder. The comparison slider and mask overlay do not affect the PNG. Click ↻ in Image Gallery to see new files in the selected server folder.
 
 **Preview Clip**, batch export and normal runs skip this output. The first three sockets keep their existing order. Use `first_frame` for the first image of a normal video render. Disconnect Save Image to keep frame previews temporary. Preview jobs include only the connected RV pipeline and inputs, plus built-in Save Image or Preview Image nodes directly linked to `preview_image` for a frame test.
 
@@ -107,11 +107,20 @@ The example selects **True Batch** and **Batch Size 4**. Existing 1.5 workflows 
 
 ### Hardware benchmark
 
-Pause on a visible face and open **Performance → Run Hardware Benchmark**. Keep Load → Swap → Preview & Save connected. The test uses up to 16 decoded frames and submits a temporary preview without saving a PNG or exporting a video. It may take several minutes on CPU. It measures processing throughput after warm-up with analysis caching disabled. Model setup, initial decoding and encoding are excluded.
+Pause on a visible face and open **Performance → Run Hardware Benchmark**. Keep Load → Swap → Preview & Save connected. The test uses up to 16 decoded frames and submits a temporary preview without saving a PNG or exporting a video. It may take several minutes on CPU. Each candidate runs twice after warm-up with analysis caching disabled. The ranking uses median processing time and excludes setup, initial decoding and encoding. The winner then renders a temporary clip at source FPS to measure the complete pipeline including encoding. This clip is discarded.
 
 The test compares Legacy with two workers and True Batch sizes 2, 4, 8 and 16 that fit the sample. On CUDA it also tests CPU mask postprocessing, GPU mesh inference for Balanced, or LivePortrait limits of 1, 2 and 4 where the batch allows. The best measured mode and size are applied to the node. Save the workflow to keep them. Extra settings are stored in the RV Studio cache by hardware and configuration. Hover over the benchmark result for individual trials. Short clips and competing workloads can affect rankings.
 
 The console reports model providers, limits and retries. In Performance, `batch_swap` counts grouped calls (including retries) and `swap_items` counts completed tiles. The validation calls are separate. The face count and output FPS are per video frame.
+
+### Performance diagnostics
+
+Open **Preview & Save → Performance → Download diagnostics** after a benchmark or render. Save each report before starting another run. For comparisons use the same video, time range, reference, output FPS and encoder. Compare cold and warm cache runs separately. Changing mask settings can reuse cached detections.
+
+- `benchmark.trials` contains both processing runs per candidate. `benchmark.end_to_end` contains the verification render.
+- `render.render_fps` includes setup through encoder flush. `render.output_copy_ms` measures the separate copy to the output folder on a saved render.
+- `ms_per_call` and `ms_per_output_frame` use different denominators. The 95th percentile covers up to the last 1,024 calls per stage. Timings are wall-clock measurements and may overlap across workers. Avoid adding them together or interpreting them as GPU kernel times.
+- Check `batch_histogram`, `providers`, `features` and `counts` for actual batch sizes, execution providers, fallback and cache behavior. CUDA memory samples cover the whole device and can miss short peaks.
 
 ### Stability & Protection
 

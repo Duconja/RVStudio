@@ -56,6 +56,31 @@ class TestGroups(unittest.TestCase):
         self.identity = SimpleNamespace(normed_embedding=np.ones(4))
         self.path = Path("unused")
 
+    def test_cached_validation(self):
+        runner = Batches(dict(batch_size=4), self.stats)
+
+        def make():
+            return Swapper(self.model, self.identity, self.path, runner)
+
+        a = make()
+        self.assertFalse(a.validated)
+        a.validate()
+        self.assertTrue(make().validated)
+        self.identity.normed_embedding[1] = 0
+        self.assertFalse(make().validated)
+
+    def test_gaussian(self):
+        import torch
+        from rv_batch_tests.lp.util import kp2gaussian, make_coordinate_grid
+
+        for n in (1, 2):
+            kp = torch.rand(n, 21, 3) * 2 - 1
+            shape = (16, 64, 64)
+            grid = make_coordinate_grid(shape, kp)
+            diff = grid - kp[:, :, None, None, None, :]
+            ref = torch.exp(-0.5 * (diff**2).sum(-1) / 0.01)
+            torch.testing.assert_close(kp2gaussian(kp, shape, 0.01), ref)
+
     def test_pixel_boost(self):
         points = np.float32([[36, 50], [78, 50], [56, 69], [40, 95], [71, 95]])
         for factor in [1, 2, 3, 4]:

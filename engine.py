@@ -251,6 +251,37 @@ def prepare(
         stats,
         cfg.get("cache", True),
     )
+    cache.detection_scope = f"det161|{version}|{type(detector)}|{providers}".encode()
+
+    def provider(model):
+        session = getattr(model, "session", None)
+        return (
+            session.get_providers()
+            if hasattr(session, "get_providers")
+            else ["unknown"]
+        )
+
+    stats.providers.update(
+        detector=provider(detector),
+        swap=provider(swapper),
+        bisenet=masks.net.model.get_providers(),
+    )
+    if masks.xseg:
+        stats.providers["xseg"] = masks.xseg.model.get_providers()
+    if restore.net:
+        stats.providers["restore"] = restore.net.model.get_providers()
+    if isinstance(method, Balanced):
+        stats.providers["mesh"] = method.mesh.model.get_providers()
+    elif method:
+        stats.providers["portrait"] = str(method.device)
+    stats.flags.update(
+        cache=cache.db is not None,
+        tracking=bool(cfg.get("tracking") and anchor is None),
+        locked=anchor is not None,
+        boost=factor,
+        expression=mode,
+        occlusion=occlusion,
+    )
     locked = None
     if anchor is not None:
         x, y = cfg["lock"][:2]
@@ -268,7 +299,7 @@ def prepare(
         if locked is None:
             raise ValueError("ReActor recognition model unavailable.")
 
-    def detect(img):
+    def detect(img, token=None):
         with stats.stage("detect"):
             if locked is not None:
                 with det_lock:
@@ -289,7 +320,7 @@ def prepare(
                     face = target(img)
                 return b"" if face is None else np.float32(face.kps).tobytes()
 
-            data = cache.get("detect", img, calculate)
+            data = cache.get("detect", img if token is None else token, calculate)
             return (
                 np.frombuffer(data, np.float32).reshape(5, 2).copy() if data else None
             )
@@ -312,7 +343,11 @@ def prepare(
         return np.frombuffer(data, np.uint8).reshape(256, 256).astype(np.float32) / 255
 
     def process(item):
-        img, kps = item if isinstance(item, tuple) else (item, detect(item))
+        if isinstance(item, tuple) and len(item) == 3:
+            img, token, _ = item
+            kps = detect(img, token)
+        else:
+            img, kps = item if isinstance(item, tuple) else (item, detect(item))
         if kps is None:
             return img, False, None
         face = SimpleNamespace(kps=kps)
@@ -412,4 +447,6 @@ def prepare(
             process.group.index = process.group.grace = 0
 
     process.reset = reset
+    process.stats = stats
+    process.frame_keys = cache.db is not None and anchor is None
     return process

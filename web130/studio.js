@@ -443,7 +443,7 @@ function mountSwap(node){
         const r=d.best||d.trial;
         benchmarkInfo.textContent=(d.best?"Applied ":"Testing ")+r.processing+" × "+r.batch_size+" · "+r.fps+" FPS";
         if(d.best){
-            benchmarkInfo.title=JSON.stringify(d.trials,null,2);
+            benchmarkInfo.title=d.trials.map(t=>t.processing+" × "+t.batch_size+" · "+t.fps+" FPS").join("\n");
             update(node,{processing:r.processing,tuned:d.key});
             set(node,"parallel_frames",r.batch_size);sync();
         }
@@ -565,7 +565,7 @@ function comparison(node,box,status,player){
     slide.oninput=split;
     const views=selectBox(["Swapped","Original","Mask","Overlay","Occlusion"],v=>{
         if(!isFrame||!current)return;
-        image.src=endpoint("temp",current.file.replace(".mp4","_"+({Swapped:"frame",Original:"source",Mask:"mask",Overlay:"overlay",Occlusion:"occ"}[v])+".png"));
+        image.src=endpoint("temp",current.file.replace(/(?:_frame\.png|\.mp4)$/,"_"+({Swapped:"frame",Original:"source",Mask:"mask",Overlay:"overlay",Occlusion:"occ"}[v])+".png"));
     });
     const loop=button("Loop",()=>{player.loop=!player.loop;loop.classList.toggle("rv-on",player.loop);});
     const full=button("⛶",()=>document.fullscreenElement?document.exitFullscreen():box.requestFullscreen(),"Fullscreen");
@@ -576,7 +576,16 @@ function comparison(node,box,status,player){
     const cleanup=node.onRemoved;
     node.onRemoved=function(...args){original.pause();original.removeAttribute("src");original.load();return cleanup?.apply(this,args);};
     const details=el("details"),stats=el("pre");stats.style.cssText="white-space:pre-wrap;max-height:95px;overflow:auto";
-    details.append(el("summary","Performance"),stats);
+    let diagnostics=null;
+    const download=button("Download diagnostics",()=>{
+        if(!diagnostics)return;
+        const link=el("a");
+        link.download="RVStudio-performance-"+Date.now()+".json";
+        link.href=URL.createObjectURL(new Blob([JSON.stringify(diagnostics,null,2)],{type:"application/json"}));
+        link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+    });
+    download.disabled=true;
+    details.append(el("summary","Performance"),download,stats);
     box.append(status,stage,row(toggle,slide),row(views,loop,full,open),details);
     views.disabled=toggle.disabled=true;split();
     const exec=node.onExecuted;
@@ -593,7 +602,7 @@ function comparison(node,box,status,player){
         if(toggle.disabled)compare=false;
         image.hidden=!isFrame;player.hidden=isFrame;
         if(isFrame){
-            views.onchange();before.src=endpoint("temp",current.file.replace(".mp4","_source.png"));
+            views.onchange();before.src=endpoint("temp",current.file.replace(/(?:_frame\.png|\.mp4)$/,"_source.png"));
         }else{
             if(current.source){
                 original.onerror=()=>{original.onerror=null;original.src=endpoint("proxy",current.source);};
@@ -607,7 +616,13 @@ function comparison(node,box,status,player){
         if(current.batch&&name)localStorage.setItem("rv13.done."+current.batch,name);
         status.title=status.textContent=name||("Preview · "+offset.toFixed(3)+" s · "+current.frames+" frames");
         const perf=current.stats||{};
-        stats.textContent=JSON.stringify({...perf,encoder:current.export?.actual_encoder,frames:current.frames,faces:current.hits},null,2);
+        diagnostics={benchmark:current.benchmark_report,render:perf,frames:current.frames,faces:current.hits,
+            settings:Object.fromEntries(["expression_mode","expression_strength","occlusion","boost","restore","dual","smart_dual","tracking","temporal","cache","hardware_decode","rate"].map(k=>[k,current[k]]))};
+        download.disabled=false;
+        const test=current.benchmark_report;
+        const summary=test?"Processing "+test.best.fps+" FPS · End-to-end "+(test.end_to_end?.render_fps??"–")+" FPS":
+            isFrame?"Preview "+Math.round((perf.render_s||0)*1000)+" ms":"End-to-end "+(perf.render_fps??perf.fps??"–")+" FPS";
+        stats.textContent=summary+"\n"+JSON.stringify(diagnostics,null,2);
         const swap=upstream(node);
         if(swap?.rvInfo&&perf.fps)swap.rvInfo.textContent=current.frames+" frames · "+perf.fps+" FPS · "+perf.elapsed+" s";
         split();
@@ -908,7 +923,7 @@ if(standalone){
         try{
             const panel=mount(node,type);
             if(panel)instances.set(node,panel);
-        }catch(error){console.error("[RV Studio 1.6]",type,error);}
+        }catch(error){console.error("[RV Studio 1.6.1]",type,error);}
     }
     app.registerExtension({
         name:"RVStudio.Studio130",
@@ -917,5 +932,5 @@ if(standalone){
         afterConfigureGraph(){for(const node of app.graph?._nodes||[])attach(node,true);},
         setup(){for(const node of app.graph?._nodes||[])attach(node);}
     });
-    console.info("[RV Studio 1.6] Gallery extension loaded");
+    console.info("[RV Studio 1.6.1] Gallery extension loaded");
 }

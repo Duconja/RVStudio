@@ -1,6 +1,7 @@
 """Bounded CPU preparation, grouped inference and ordered compositing."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from types import SimpleNamespace
 import cv2
 import numpy as np
@@ -14,9 +15,23 @@ def back(frame, face, matrix, boosted):
     h, w = frame.shape[:2]
     result = frame.copy()
     if boosted:
-        return cv2.warpAffine(
-            face, inv, (w, h), dst=result, borderMode=cv2.BORDER_TRANSPARENT
+        side = face.shape[0]
+        pts = cv2.transform(
+            np.float32([[[0, 0], [side, 0], [side, side], [0, side]]]), inv
         )
+        x, y, dx, dy = cv2.boundingRect(pts)
+        x0, y0 = max(0, x - 2), max(0, y - 2)
+        x1, y1 = min(w, x + dx + 2), min(h, y + dy + 2)
+        if x1 > x0 and y1 > y0:
+            inv[:, 2] -= (x0, y0)
+            cv2.warpAffine(
+                face,
+                inv,
+                (x1 - x0, y1 - y0),
+                dst=result[y0:y1, x0:x1],
+                borderMode=cv2.BORDER_TRANSPARENT,
+            )
+        return result
     # Match ReActor's eroded tile boundary, without full-frame float scratch images.
     corners = cv2.transform(np.float32([[[0, 0], [128, 0], [128, 128], [0, 128]]]), inv)
     x, y, dx, dy = cv2.boundingRect(corners)
@@ -81,8 +96,10 @@ class BatchEngine:
 
     def prepare(self, frames):
         rows = []
-        for image in frames:
-            r = SimpleNamespace(frame=image, kps=self.detect(image), valid=False)
+        for raw in frames:
+            image, token = raw if isinstance(raw, tuple) else (raw, None)
+            kps = self.detect(image, token) if token is not None else self.detect(image)
+            r = SimpleNamespace(frame=image, kps=kps, valid=False)
             rows.append(r)
             if r.kps is None:
                 continue
@@ -129,8 +146,10 @@ class BatchEngine:
         with self.stats.stage("swap"):
             if self.swap:
                 faces = self.swap.swap([r.crop for r in active], self.size // 128)
-                for r, face in zip(active, faces):
-                    r.swapped = back(r.frame, face, r.sm, self.size > 128)
+                with self.stats.stage("swap_paste"):
+                    for r, face in zip(active, faces):
+                        r.swapped = back(r.frame, face, r.sm, self.size > 128)
+                del faces
             else:
                 for r in active:
                     if self.size > 128:
@@ -157,6 +176,7 @@ class BatchEngine:
 
         with self.stats.stage("mask"):
             parsed = self.cache.many("mask", originals, parse, (5, 256, 256))
+            self.stats.flags["gpu_mask_reduction"] = bool(self.masks.device)
         dual = self.masks.opt["dual"] and self.masks.opt["protection"] != "Normal"
         for r, p in zip(active, parsed):
             r.parsed = p
@@ -173,7 +193,9 @@ class BatchEngine:
                     r.delta = a.astype(np.float32) - r.candidate
                     if not isinstance(self.method, Balanced):
                         r.delta *= min(1.0, self.strength * 1.25)
-                    if dual:
+                    if dual and isinstance(self.method, Balanced):
+                        r.candidate = a
+                    elif dual:
                         r.candidate = np.clip(r.candidate + r.delta, 0, 255).astype(
                             np.uint8
                         )
@@ -218,6 +240,7 @@ class BatchEngine:
 def grouped(frames, engine, check, pixels):
     # Only the producer touches PyAV. Repeat timestamps share one finalized frame.
     frames = iter(frames)
+    stats = getattr(engine, "stats", None)
     last = None
     limit = engine.cfg["batch_size"]
 
@@ -232,15 +255,26 @@ def grouped(frames, engine, check, pixels):
                 break
             if f is not last:
                 last = f
-                images.append(pixels(f))
+                raw = pixels(f)
+                images.append(raw)
                 if len(images) == 1:
                     # Reserve space for three groups, decoded frames and swapped copies.
-                    limit = min(limit, max(1, (768 << 20) // (9 * images[0].nbytes)))
+                    limit = min(
+                        limit,
+                        max(
+                            1,
+                            (768 << 20)
+                            // (9 * (raw[0] if isinstance(raw, tuple) else raw).nbytes),
+                        ),
+                    )
                     engine.cfg["effective_batch"] = limit
                 slots.append(True)
             else:
                 slots.append(False)
-        return engine.prepare(images), slots
+        if not slots:
+            return [], []
+        with stats.stage("prepare_group") if stats else nullcontext():
+            return engine.prepare(images), slots
 
     # Stage a single successor at each boundary to cap memory and preserve order.
     with (
@@ -249,14 +283,21 @@ def grouped(frames, engine, check, pixels):
     ):
 
         def dispatch(prepared):
-            rows, slots = prepared.result()
-            return engine.infer(rows), slots
+            with stats.stage("inference_wait_for_input") if stats else nullcontext():
+                rows, slots = prepared.result()
+            if not slots:
+                return [], []
+            if stats:
+                stats.batch("frame_group", len(rows))
+            with stats.stage("infer_group") if stats else nullcontext():
+                return engine.infer(rows), slots
 
         pending = gpu.submit(dispatch, cpu.submit(prepare))
         ahead = cpu.submit(prepare)
         result = None
         while True:
-            rows, slots = pending.result()
+            with stats.stage("consumer_wait") if stats else nullcontext():
+                rows, slots = pending.result()
             if not slots:
                 break
             pending = gpu.submit(dispatch, ahead)

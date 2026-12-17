@@ -3,10 +3,12 @@
 import hashlib
 import json
 import time
+import tempfile
+import statistics
 import os
 from contextlib import closing
 from .library import storage, atomic
-from .pipeline import ordered, open_input, samples
+from .pipeline import ordered, open_input, samples, render
 from .performance import Stats
 from .accelerator import oom, reclaim
 
@@ -16,6 +18,7 @@ def profile(cfg, mode, mask):
 
     gpu = torch.cuda.get_device_name() if torch.cuda.is_available() else "cpu"
     params = [
+        "161",
         gpu,
         torch.__version__,
         onnxruntime.__version__,
@@ -63,15 +66,17 @@ def benchmark(source, start, cfg, key, mode, make, check, report):
             else (container.duration or 0) / 1e6
         )
         n = min(16, max(1, int((seconds - start) * float(rate))))
+        resolution = [stream.width, stream.height]
         frames = list(samples(container, stream, start, rate, n, check))
     if len(frames) < 2:
         raise ValueError("Choose an earlier frame for the benchmark.")
+    n = len(frames)
     table = []
     cuda = torch.cuda.is_available()
 
     def measure(opts):
         check()
-        trial = dict(cfg, cache=False, frames=n)
+        trial = dict(cfg, cache=False, frames=n, preview="", resolution=resolution)
         trial.update(opts)
         trial.pop("model_limits", None)
         trial.pop("effective_batch", None)
@@ -86,26 +91,39 @@ def benchmark(source, start, cfg, key, mode, make, check, report):
                     return sum(int(found) for _, found, _ in results)
 
             run(frames[: min(size, len(frames))])
-            if hasattr(process, "reset"):
-                process.reset()
-            if cuda:
-                torch.cuda.synchronize()
-            t = time.perf_counter()
-            hits = run(frames)
-            if cuda:
-                torch.cuda.synchronize()
-            elapsed = time.perf_counter() - t
+            durations = []
+            hit_counts = []
+            stats.reset()
+            for _ in range(2):
+                if hasattr(process, "reset"):
+                    process.reset()
+                if cuda:
+                    torch.cuda.synchronize()
+                t = time.perf_counter()
+                hit_counts.append(run(frames))
+                if cuda:
+                    torch.cuda.synchronize()
+                durations.append(time.perf_counter() - t)
+                stats.sample()
+            hits = min(hit_counts)
+            elapsed = statistics.median(durations)
             if not hits:
                 raise ValueError("Benchmark found no face. Choose a visible face.")
             row = dict(
                 opts,
                 fps=round(len(frames) / elapsed, 3),
                 hits=hits,
+                runs_fps=[round(n / d, 3) for d in durations],
+                timings=stats.report(2 * n, trial, log=False),
                 limits=trial.get("model_limits"),
                 effective=trial.get("effective_batch", size),
             )
             table.append(row)
-            print("[RV] Benchmark", row, flush=True)
+            print(
+                "[RV] Benchmark",
+                {k: v for k, v in row.items() if k != "timings"},
+                flush=True,
+            )
             report({"trial": row})
         except Exception as e:
             if not oom(e):
@@ -151,5 +169,38 @@ def benchmark(source, start, cfg, key, mode, make, check, report):
             opts[k] = v
             measure(opts)
     result = {"best": best(), "trials": table, "frames": len(frames), "key": key}
+    # Verify the winner with actual decode, audio and encode. Keep it separate
+    # from the processing-only ranking and never add a file to the output folder.
+    winner = {
+        k: v
+        for k, v in result["best"].items()
+        if k in ("processing", "batch_size", "gpu_masks", "gpu_mesh", "lp_limit")
+    }
+    final = dict(cfg, cache=False, preview="", export=dict(cfg.get("export", {})))
+    final.update(winner)
+    stats = Stats()
+
+    class Progress:
+        def __init__(self, total):
+            pass
+
+        def update_absolute(self, i):
+            pass
+
+    with tempfile.TemporaryDirectory() as temp:
+        render(
+            source,
+            temp,
+            start,
+            n / float(rate),
+            0,
+            winner["batch_size"],
+            lambda: make(final, stats),
+            check,
+            Progress,
+            final,
+            stats,
+        )
+    result["end_to_end"] = final["stats"]
     atomic(storage() / ("profile-" + key + ".json"), json.dumps(result).encode())
     return result

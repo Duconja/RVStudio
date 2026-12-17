@@ -1,6 +1,9 @@
 """Bounded model batches, device buffers and safe ONNX fallbacks."""
 
 import cv2
+import weakref
+import hashlib
+from threading import Lock
 from functools import lru_cache
 import numpy as np
 
@@ -69,8 +72,13 @@ class Batches:
                 if not oom(exc) and name == "portrait":
                     raise
                 self.limits[name] = max(1, len(part) // 2) if oom(exc) else 1
+                self.stats.counts[name + "_retries"] += 1
+                if oom(exc):
+                    self.stats.counts["oom_retries"] += 1
                 print("[RV]", name, "retry batch", self.limits[name], str(exc)[:180])
             else:
+                if hasattr(self.stats, "batch"):
+                    self.stats.batch(name, len(part))
                 out.extend(result)
                 self.stats.counts[name + "_items"] += len(part)
                 continue
@@ -95,7 +103,7 @@ class Transfers:
             self.streams[device] = torch.cuda.Stream(device=device)
         stream = self.streams[device]
         buf, event = self.buffers.get(slot, (None, None))
-        if event is not None:
+        if event is not None and not event.query():
             event.synchronize()
         if buf is None or buf.numel() < src.numel() or buf.dtype != src.dtype:
             buf = torch.empty(src.numel(), dtype=src.dtype, pin_memory=True)
@@ -209,6 +217,10 @@ def dynamic_session(path, stamp, providers, device_id):
     )
 
 
+_validated = weakref.WeakKeyDictionary()
+_validation_lock = Lock()
+
+
 class Swapper:
     def __init__(self, model, identity, path, runner):
         self.runner = runner
@@ -246,6 +258,14 @@ class Swapper:
             except Exception as e:
                 self.fallback(e)
         self.device = cuda_device(self.session)
+        self.signature = (tuple(providers), hashlib.sha256(self.vec).digest())
+        with _validation_lock:
+            self.validated = _validated.get(self.session) == self.signature
+        if hasattr(runner.stats, "flags"):
+            runner.stats.flags["swap_validation"] = (
+                "cached" if self.validated else "not run"
+            )
+            runner.stats.flags["swap_cuda_binding"] = bool(self.device)
 
     def fallback(self, reason):
         print("[RV] INSwapper using original batch 1:", str(reason)[:200])
@@ -253,6 +273,8 @@ class Swapper:
             dynamic_session.cache_clear()
         self.session = self.original
         self.runner.limits["swap"] = 1
+        if hasattr(self.runner.stats, "flags"):
+            self.runner.stats.flags["swap_fallback"] = str(reason)[:150]
         self.device = None
 
     def raw(self, session, blob):
@@ -272,13 +294,18 @@ class Swapper:
         ):
             raise ValueError("Batch verification failed")
         self.validated = True
+        with _validation_lock:
+            _validated[self.session] = self.signature
+        if hasattr(self.runner.stats, "flags"):
+            self.runner.stats.flags["swap_validation"] = "passed"
         print("[RV] Verified INSwapper batch against two single calls")
 
     def predict(self, faces):
         n = len(faces)
         if (n > 1 or self.session is not self.original) and not self.validated:
             try:
-                self.validate()
+                with self.runner.stats.stage("swap_validate"):
+                    self.validate()
             except Exception as e:
                 self.fallback(e)
                 if n > 1:
@@ -305,6 +332,7 @@ class Swapper:
                     raise
                 print("[RV] swap I/O binding disabled", str(exc)[:160])
                 self.device = None
+                self.runner.stats.flags["swap_cuda_binding"] = False
         blob = cv2.dnn.blobFromImages(faces, 1 / 255, (128, 128), swapRB=True)
         try:
             y = self.raw(self.session, blob)

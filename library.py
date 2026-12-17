@@ -220,7 +220,7 @@ def encode_settings(data):
             continue
         args = parent["inputs"]
         cfg = options(args.get("options"))
-        if not cfg.get("preview"):
+        if not cfg.get("preview") or cfg.get("benchmark"):
             cfg["export"] = {
                 k: i.get(k, v)
                 for k, v in (("codec", "H.264"), ("encoder", "Auto"), ("quality", 18))

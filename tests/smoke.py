@@ -205,17 +205,40 @@ def main(tmp):
     for mode, count in (("frame", 1), ("clip", 12), ("", 12)):
         cfg = {"preview": mode, "export": {"encoder": "CPU"}}
         first, path, mask = pipeline.render(
-            source, temp, 0.5, 1, 12, 2, lambda: effect, lambda: None, Bar, cfg
+            source,
+            temp,
+            0.5,
+            1,
+            12,
+            2,
+            lambda: effect,
+            lambda: None,
+            Bar,
+            cfg,
+            performance.Stats(),
         )
         assert first.shape == (180, 320, 3) and mask.sum() == 100
-        with av.open(str(path)) as c:
-            assert c.streams.video[0].frames == count and c.streams.audio
+        stats = cfg["stats"]
+        assert stats["resolution"] == [320, 180] and stats["frames"] == count
+        assert stats["fps"] >= stats["render_fps"] > 0
+        if mode == "frame":
+            assert path.suffix == ".png" and not list(temp.glob("*.mp4"))
+            assert "encoder_start" not in stats["counts"]
+            for suffix in ("source", "mask", "occ", "overlay", "frame"):
+                assert path.with_name(
+                    path.name.replace("_frame.png", "_" + suffix + ".png")
+                ).exists()
+        else:
+            assert stats["counts"]["encoder_feed"] == count
+            assert stats["counts"]["encoder_flush"] == 1
+            with av.open(str(path)) as c:
+                assert c.streams.video[0].frames == count and c.streams.audio
         cfg.update(reference="test", source="input/synthetic.mp4")
         result = package.Save().save((path, cfg), "../test")["ui"]
         if mode:
             assert result["rv_preview"] and not list(out.iterdir())
             if mode == "frame":
-                assert path.with_name(path.stem + "_mask.png").exists()
+                assert result["rv_preview"][0]["file"] == path.name
         else:
             saved = out / result["rv_saved"][0]
             assert saved.is_file() and saved.with_suffix(".json").exists()

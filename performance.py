@@ -3,7 +3,7 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
-from collections import Counter
+from collections import Counter, defaultdict, deque
 import zlib
 import cv2
 import numpy as np
@@ -12,10 +12,25 @@ from .library import storage
 
 class Stats:
     def __init__(self):
+        self.lock = threading.Lock()
+        self.providers = {}
+        self.flags = {}
+        self.reset()
+
+    def reset(self):
         self.ms = Counter()
         self.counts = Counter()
-        self.lock = threading.Lock()
+        self.sizes = defaultdict(Counter)
+        self.recent = defaultdict(lambda: deque(maxlen=1024))
         self.started = time.perf_counter()
+        self.peak_used = 0
+        self.last_sample = 0
+
+    def record(self, k, ms):
+        with self.lock:
+            self.ms[k] += ms
+            self.counts[k] += 1
+            self.recent[k].append(ms)
 
     @contextmanager
     def stage(self, k):
@@ -23,32 +38,82 @@ class Stats:
         try:
             yield
         finally:
-            with self.lock:
-                self.ms[k] += (time.perf_counter() - start) * 1000
-                self.counts[k] += 1
+            self.record(k, (time.perf_counter() - start) * 1000)
 
-    def report(self, count):
-        elapsed = time.perf_counter() - self.started
-        data = {
-            "fps": round(count / max(0.00001, elapsed), 2),
-            "elapsed": round(elapsed, 3),
-            "ms_per_call": {
-                k: round(v / self.counts[k], 2) for k, v in self.ms.items()
-            },
-            "counts": dict(self.counts),
-        }
+    def batch(self, k, size):
+        with self.lock:
+            self.sizes[k][size] += 1
+
+    def sample(self):
+        now = time.perf_counter()
+        if now - self.last_sample < 0.25:
+            return
+        self.last_sample = now
         try:
             import torch
 
             if torch.cuda.is_available():
                 free, total = torch.cuda.mem_get_info()
+                self.peak_used = max(self.peak_used, (total - free) // 1048576)
+        except (ImportError, RuntimeError):
+            pass
+
+    def report(self, count, cfg=None, *, log=True):
+        elapsed = time.perf_counter() - self.started
+        cfg = cfg or {}
+        self.sample()
+        data = {
+            "version": "1.6.1",
+            "fps": round(count / max(0.00001, elapsed), 3),
+            "elapsed": round(elapsed, 4),
+            "frames": count,
+            "resolution": cfg.get("resolution"),
+            "mode": cfg.get("processing", "Legacy"),
+            "requested": cfg.get("requested_workers", cfg.get("batch_size")),
+            "effective_limit": cfg.get("effective_batch", cfg.get("batch_size")),
+            "limits": cfg.get("model_limits", {}).copy(),
+            "batch_histogram": {k: dict(v) for k, v in self.sizes.items()},
+            "providers": dict(self.providers),
+            "features": dict(self.flags),
+            "ms_per_call": {
+                k: round(v / self.counts[k], 3) for k, v in self.ms.items()
+            },
+            "ms_per_output_frame": {
+                k: round(v / max(1, count), 3) for k, v in self.ms.items()
+            },
+            "p95_ms_last_1024_calls": {
+                k: round(float(np.percentile(v, 95)), 3)
+                for k, v in self.recent.items()
+                if v
+            },
+            "counts": dict(self.counts),
+        }
+        try:
+            import torch, onnxruntime
+
+            data.update(
+                torch=str(torch.__version__),
+                onnxruntime=onnxruntime.__version__,
+                cuda=torch.version.cuda,
+            )
+            if torch.cuda.is_available():
+                free, total = torch.cuda.mem_get_info()
                 data.update(
                     gpu=torch.cuda.get_device_name(),
                     vram_used_MiB=(total - free) // 1048576,
+                    device_peak_sampled_MiB=self.peak_used,
                 )
-        except Exception:
+        except (RuntimeError, ImportError):
             pass
-        print("[RV] Performance", data)
+        if log:
+            print(
+                "[RV] Performance",
+                data["fps"],
+                "FPS | batches",
+                data["batch_histogram"],
+                "| ms/output frame",
+                data["ms_per_output_frame"],
+            )
         return data
 
 
@@ -58,6 +123,7 @@ class Cache:
     def __init__(self, scope, stats, enabled):
         self.stats = stats
         self.scope = scope.encode()
+        self.detection_scope = self.scope
         self.db = None
         self.lock = threading.Lock()
         if not enabled:
@@ -83,6 +149,14 @@ class Cache:
         return self.store(key, compute())
 
     def many(self, kind, images, compute, shape):
+        if not self.db:
+            # Preserve the 8-bit rounding of the cache without serializing bytes.
+            values = compute(images) if images else []
+            for a in values:
+                np.clip(a, 0, 1, out=a)
+                np.rint(a * 255, out=a)
+                a /= 255
+            return values
         entries = [self.lookup(kind, img) for img in images]
         missing = [img for img, (_, value) in zip(images, entries) if value is None]
         fresh = iter(compute(missing)) if missing else iter(())
@@ -99,8 +173,13 @@ class Cache:
     def lookup(self, kind, img):
         if not self.db:
             return None, None
+        with self.stats.stage("cache_lookup_" + kind):
+            return self.read(kind, img)
+
+    def read(self, kind, img):
+        scope = self.detection_scope if kind == "detect" else self.scope
         h = hashlib.blake2b(
-            self.scope + kind.encode() + str(img.shape).encode(), digest_size=20
+            scope + kind.encode() + str(img.shape).encode(), digest_size=20
         )
         h.update(memoryview(np.ascontiguousarray(img)))
         key = h.digest()
@@ -120,6 +199,10 @@ class Cache:
     def store(self, key, value):
         if key is None:
             return value
+        with self.stats.stage("cache_write"):
+            return self.write(key, value)
+
+    def write(self, key, value):
         packed = zlib.compress(value, 1)
         with self.lock:
             try:
@@ -150,7 +233,7 @@ class Track:
         self.kps = None
         self.age = 0
 
-    def __call__(self, img):
+    def __call__(self, img, token=None):
         scale = min(1, 800 / max(img.shape[:2]))
         gray = cv2.cvtColor(
             cv2.resize(img, None, fx=scale, fy=scale), cv2.COLOR_BGR2GRAY
@@ -177,7 +260,7 @@ class Track:
                     kps = nxt / scale
                     self.age += 1
         if kps is None:
-            kps = self.detect(img)
+            kps = self.detect(img, token) if token is not None else self.detect(img)
             self.age = 0
         self.kps = kps
         self.prev = gray

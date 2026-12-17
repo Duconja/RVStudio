@@ -18,24 +18,17 @@ def kp2gaussian(kp, spatial_size, kp_variance):
     """
     Transform a keypoint into gaussian like representation
     """
-    mean = kp
+    # Evaluate distances on independent axes. Broadcasting avoids materializing
+    # a repeated [B,K,D,H,W,3] coordinate grid and its difference tensor.
+    d, h, w = spatial_size
+    def squared(size, axis):
+        vector = torch.arange(size, dtype=kp.dtype, device=kp.device)
+        vector = 2 * (vector / (size - 1)) - 1
+        return (vector - kp[..., axis, None]).square()
 
-    coordinate_grid = make_coordinate_grid(spatial_size, mean)
-    number_of_leading_dimensions = len(mean.shape) - 1
-    shape = (1,) * number_of_leading_dimensions + coordinate_grid.shape
-    coordinate_grid = coordinate_grid.view(*shape)
-    repeats = mean.shape[:number_of_leading_dimensions] + (1, 1, 1, 1)
-    coordinate_grid = coordinate_grid.repeat(*repeats)
-
-    # Preprocess kp shape
-    shape = mean.shape[:number_of_leading_dimensions] + (1, 1, 1, 3)
-    mean = mean.view(*shape)
-
-    mean_sub = (coordinate_grid - mean)
-
-    out = torch.exp(-0.5 * (mean_sub ** 2).sum(-1) / kp_variance)
-
-    return out
+    xy = squared(w, 0)[..., None, :] + squared(h, 1)[..., :, None]
+    distance = xy[..., None, :, :] + squared(d, 2)[..., :, None, None]
+    return torch.exp(-0.5 * distance / kp_variance)
 
 
 def make_coordinate_grid(spatial_size, ref, **kwargs):

@@ -121,11 +121,14 @@ class Portrait:
             warped = self.w(feature, xd, xs)["out"]
             rgb = self.g(warped).float()
             small = torch.nn.functional.avg_pool2d(rgb, 2)
-            if not torch.isfinite(small).all():
-                raise RuntimeError("LivePortrait generated non-finite values.")
-            return self.transfer.download(
+            # Defer scalar read until the existing download barrier.
+            valid = torch.isfinite(small).all()
+            result = self.transfer.download(
                 small.mul_(255).clamp_(0, 255).byte().flip(1).permute(0, 2, 3, 1)
             )
+            if not valid:
+                raise RuntimeError("LivePortrait generated non-finite values.")
+            return result
 
 
 @lru_cache(maxsize=1)
