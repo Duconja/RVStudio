@@ -13,7 +13,7 @@ from server import PromptServer
 
 WEB_DIRECTORY = "./web130"
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
-print("[RV Studio 1.5] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
+print("[RV Studio 1.6] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
 
 
 class Load:
@@ -54,7 +54,7 @@ class Swap:
             "start_seconds": ("FLOAT", {"default":0., "min":0., "max":86400., "step":.1}),
             "duration_seconds": ("FLOAT", {"default":10., "min":0., "max":86400., "step":.1, "tooltip":"0 = to end"}),
             "fps": ("FLOAT", {"default":0., "min":0., "max":240., "step":.001, "tooltip":"0 = source FPS"}),
-            "parallel_frames": ("INT", {"default":2, "min":1, "max":8}),
+            "parallel_frames": ("INT", {"default":2, "min":1, "max":32, "tooltip":"Batch size in True Batch, workers in Legacy (up to 8)"}),
             "expression_mode": (["Balanced","LivePortrait","Off"],),
             "expression_strength": ("FLOAT", {"default":.8,"min":0.,"max":1.,"step":.05}),
             "occlusion": (["Hybrid","BiSeNet"],)},
@@ -76,24 +76,42 @@ class Swap:
             if key in cfg:cfg[key]=min(1,max(0,float(cfg[key])))
         cfg["feather"]=min(12,max(0,float(cfg.get("feather",0))))
         cfg["erode"]=min(8,max(0,int(cfg.get("erode",0))))
-        if int(cfg.get("boost",128)) not in (128,256,384,512):raise ValueError("Invalid Pixel Boost size.")
+        cfg["boost"]=int(cfg.get("boost",128))
+        if cfg["boost"] not in (128,256,384,512):raise ValueError("Invalid Pixel Boost size.")
         if cfg.get("preview"):
             cfg["export"]={"codec":"H.264","encoder":"CPU","quality":16}
         anchor=get_frame(video,cfg["lock"][2]) if cfg.get("lock") else None
         requested=parallel_frames
-        if cfg.get("adaptive",True) and torch.cuda.is_available():
+        from .benchmark import profile,apply_profile,benchmark
+        def make(options,metrics):
+            return prepare(source_image,face_model,expression_mode,expression_strength,occlusion,options,metrics,anchor)
+        cfg.setdefault("processing","Legacy")
+        key=profile(cfg,expression_mode,occlusion)
+        apply_profile(cfg,key)
+        if cfg.pop("benchmark",False):
+            def report(payload):
+                if unique_id is not None:
+                    PromptServer.instance.send_sync("rv16.benchmark",dict(payload,node=str(unique_id)),getattr(PromptServer.instance,"client_id",None))
+            result=benchmark(video,start_seconds,cfg,key,expression_mode,make,throw_exception_if_processing_interrupted,report)
+            cfg.update({k:v for k,v in result["best"].items() if k in ("batch_size","processing","gpu_masks","gpu_mesh","lp_limit")})
+            cfg["benchmark_report"]=result
+            parallel_frames=result["best"]["batch_size"]
+            report(result)
+        batch=cfg["processing"]=="True Batch"
+        parallel_frames=min(32 if batch else 8,max(1,int(parallel_frames)))
+        if not batch and cfg.get("adaptive",True) and torch.cuda.is_available():
             free,_=torch.cuda.mem_get_info()
             allowance=1500 if expression_mode=="LivePortrait" else 640
             parallel_frames=max(1,min(parallel_frames,int((free/1048576-1500)/allowance)))
         cfg["requested_workers"]=requested
+        cfg["batch_size"]=parallel_frames
         stats=Stats()
         def notify(done,total,speed):
             if unique_id is not None:
                 PromptServer.instance.send_sync("rv13.progress",{"node":str(unique_id),"done":done,"total":total,
                     "fps":round(speed,2),"eta":round((total-done)/speed,1)},getattr(PromptServer.instance,"client_id",None))
         first,path,mask=render(video,folder_paths.get_temp_directory(),start_seconds,duration_seconds,
-            fps,parallel_frames,lambda:prepare(source_image,face_model,expression_mode,expression_strength,occlusion,
-            cfg,stats,anchor),throw_exception_if_processing_interrupted,ProgressBar,cfg,stats,notify)
+            fps,parallel_frames,lambda:make(cfg,stats),throw_exception_if_processing_interrupted,ProgressBar,cfg,stats,notify)
         if cfg.get("preview")=="frame":save_png(path,"source",get_frame(video,start_seconds))
         source_key=None
         for label,root in roots().items():

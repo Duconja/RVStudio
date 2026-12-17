@@ -365,15 +365,23 @@ function mountSwap(node){
         set(node,"expression_mode",expression);set(node,"occlusion",mask);
         update(node,{boost,restore,color,texture,preset:v});sync();
     });
+    const size=widget(node,"parallel_frames");
+    if(size)size.label="Batch Size";
+    const processing=selectBox(["Legacy","True Batch"],v=>{
+        update(node,{processing:v,tuned:null});
+        if(v==="Legacy"&&size?.value>8)set(node,"parallel_frames",8);
+    });
+    const benchmarkInfo=el("span","");
+    const bench=button("Run Hardware Benchmark",()=>node.rvRun("benchmark"),"Compare processing modes on up to 16 frames. Applies the winner to this node.");
     const clip=input("number",2,1,3,.5);clip.style.width="45px";
     const frame=button("Preview Frame",()=>node.rvRun("frame"));
     const preview=button("Preview Clip",()=>node.rvRun("clip"));
-    box.append(row(el("span","Preset"),preset),scroll,row(frame,preview,clip,el("label","sec")),progress,status);
+    box.append(row(el("span","Processing Mode"),processing),row(el("span","Preset"),preset),scroll,row(frame,preview,clip,el("label","sec")),progress,status);
     for(const [title,items] of Object.entries({
         "Advanced Quality":[["boost","Pixel Boost",128,[128,256,384,512]],["restore","Restoration","Off",["Off","Adaptive","GFPGAN","CodeFormer","GPEN 512","GPEN 1024"]],["visibility","Restoration mix",.4],["color","Color match",0],["texture","Texture",0]],
         "Performance":[["cache","Cache analysis",true],["nvdec","Try NVIDIA decode",false],["tracking","Optical flow tracking",false],["adaptive","Limit workers by VRAM",true]],
         "Stability & Protection":[
-            ["dual","Dual face parsing",true],
+            ["dual","Dual face parsing",true],["smart_dual","Smart dual parsing",false],
             ["protection","Mouth protection","Adaptive",["Normal","Adaptive","Preserve Original"]],
             ["margin","Mouth margin (px)",5,null,20,1],
             ["sensitivity","Occlusion sensitivity",.75],
@@ -385,6 +393,7 @@ function mountSwap(node){
         "Mask Settings":[["mouth","Mouth preservation",.95],["eyes","Eye detail",.34],["opacity","Mask opacity",1],["erode","Erode (px)",0,null,8,1],["feather","Feather",0,null,12,.5]]
     })){
         const details=el("details");details.append(el("summary",title));scroll.append(details);
+        if(title==="Performance")details.append(row(bench),benchmarkInfo);
         const protection=title==="Stability & Protection";
         if(protection)details.append(row(el("span","Stability preset"),stabilityPreset,
             button("Reset",()=>stabilityPreset.onchange(),"Restore this stability preset")));
@@ -411,6 +420,7 @@ function mountSwap(node){
     }),refs,button("Queue references",()=>node.rvRun("batch",[])),forget);
     scroll.append(batch);
     const sync=()=>{
+        processing.value=cfg(node).processing||"Legacy";
         stabilityPreset.value=cfg(node).stability||"Balanced";
         preset.value=cfg(node).preset||"Custom";Object.values(fields).forEach(f=>f());
     };
@@ -427,9 +437,21 @@ function mountSwap(node){
         progress.max=d.total;progress.value=d.done;
         status.textContent=d.done+" / "+d.total+" frames · "+d.fps+" FPS · ETA "+d.eta+" s";
     };
+    const tune=e=>{
+        const d=e.detail;
+        if(String(node.id)!==String(d.node))return;
+        const r=d.best||d.trial;
+        benchmarkInfo.textContent=(d.best?"Applied ":"Testing ")+r.processing+" × "+r.batch_size+" · "+r.fps+" FPS";
+        if(d.best){
+            benchmarkInfo.title=JSON.stringify(d.trials,null,2);
+            update(node,{processing:r.processing,tuned:d.key});
+            set(node,"parallel_frames",r.batch_size);sync();
+        }
+    };
+    api.addEventListener("rv16.benchmark",tune);
     api.addEventListener("rv13.progress",report);
     const removed=node.onRemoved;
-    node.onRemoved=function(...args){api.removeEventListener("rv13.progress",report);return removed?.apply(this,args);};
+    node.onRemoved=function(...args){api.removeEventListener("rv16.benchmark",tune);api.removeEventListener("rv13.progress",report);return removed?.apply(this,args);};
     node.rvRun=async(kind,keys=[])=>{
         try{
             const load=upstream(node),save=children(node,"RVSave")[0];
@@ -480,7 +502,12 @@ function mountSwap(node){
                     const rate=load.rv13.info().fps||30;
                     args.start_seconds=Math.max(0,Math.min(v.currentTime, v.duration-1/rate)-(kind==="frame"?0:duration/2));
                     args.duration_seconds=kind==="frame"?1/rate:duration;
-                    settings.preview=kind;
+                    if(kind==="benchmark"){
+                        args.start_seconds=Math.max(0,Math.min(v.currentTime,v.duration-16/rate));
+                        args.duration_seconds=1/rate;
+                        settings.benchmark=true;
+                    }
+                    settings.preview=kind==="benchmark"?"frame":kind;
                     settings.nonce=Date.now();
                 }else{
                     args.options=JSON.stringify(settings);
@@ -881,7 +908,7 @@ if(standalone){
         try{
             const panel=mount(node,type);
             if(panel)instances.set(node,panel);
-        }catch(error){console.error("[RV Studio 1.5]",type,error);}
+        }catch(error){console.error("[RV Studio 1.6]",type,error);}
     }
     app.registerExtension({
         name:"RVStudio.Studio130",
@@ -890,5 +917,5 @@ if(standalone){
         afterConfigureGraph(){for(const node of app.graph?._nodes||[])attach(node,true);},
         setup(){for(const node of app.graph?._nodes||[])attach(node);}
     });
-    console.info("[RV Studio 1.5] Gallery extension loaded");
+    console.info("[RV Studio 1.6] Gallery extension loaded");
 }

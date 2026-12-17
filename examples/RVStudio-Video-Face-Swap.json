@@ -146,11 +146,11 @@
         0,
         10,
         0,
-        2,
+        4,
         "Balanced",
         0.8,
         "Hybrid",
-        "{}"
+        "{\"processing\":\"True Batch\"}"
       ],
       "color": "#49345b",
       "bgcolor": "#222831"

@@ -6,42 +6,62 @@ from .assets import bisenet, ensure, BIS, digest
 
 
 @lru_cache(maxsize=6)
-def session(path,mtime,cuda):
+def session(path, mtime, cuda):
     import onnxruntime as ort
-    opts=ort.SessionOptions()
-    opts.intra_op_num_threads=2
-    opts.inter_op_num_threads=1
-    providers=["CPUExecutionProvider"]
+
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 2
+    opts.inter_op_num_threads = 1
+    providers = ["CPUExecutionProvider"]
     if cuda and "CUDAExecutionProvider" in ort.get_available_providers():
-        providers.insert(0,"CUDAExecutionProvider")
+        providers.insert(0, "CUDAExecutionProvider")
     try:
-        model=ort.InferenceSession(str(path),sess_options=opts,providers=providers)
+        model = ort.InferenceSession(str(path), sess_options=opts, providers=providers)
     except Exception:
-        if len(providers)==1:raise
-        model=ort.InferenceSession(str(path),sess_options=opts,providers=["CPUExecutionProvider"])
+        if len(providers) == 1:
+            raise
+        model = ort.InferenceSession(
+            str(path), sess_options=opts, providers=["CPUExecutionProvider"]
+        )
     return model
 
 
 class Network:
-    def __init__(self,path,cuda=True):
-        self.model=session(path,path.stat().st_mtime_ns,cuda and os.getenv("RV_MASK_CPU")!="1")
-        self.inp=self.model.get_inputs()[0]
-        print("[RV]",path.name,self.model.get_providers()[0])
+    def __init__(self, path, cuda=True, outputs=1):
+        self.model = session(
+            path, path.stat().st_mtime_ns, cuda and os.getenv("RV_MASK_CPU") != "1"
+        )
+        self.outputs = [o.name for o in self.model.get_outputs()[:outputs]]
+        self.inp = self.model.get_inputs()[0]
+        print("[RV]", path.name, self.model.get_providers()[0])
 
-    def run(self,x):
-        return self.model.run(None,{self.inp.name:np.ascontiguousarray(x,dtype=np.float32)})
+    def run(self, x):
+        return self.model.run(
+            self.outputs, {self.inp.name: np.ascontiguousarray(x, dtype=np.float32)}
+        )
 
 
-def blur(x,sigma):
-    return cv2.GaussianBlur(x,(0,0),sigma)
+def blur(x, sigma):
+    return cv2.GaussianBlur(x, (0, 0), sigma)
+
+
+@lru_cache(maxsize=8)
+def model_digest(path, mtime, size):
+    return digest(path)
 
 
 class Masks:
-    def __init__(self, root, hybrid, opt):
+    def __init__(self, root, hybrid, opt, gpu=False):
         self.opt = opt
         path = bisenet(root)
-        self.version = digest(path)
+        self.version = model_digest(path, path.stat().st_mtime_ns, path.stat().st_size)
         self.net = Network(path)
+        self.device = None
+        if gpu:
+            from .accelerator import Transfers, cuda_device
+
+            self.transfer = Transfers()
+            self.device = cuda_device(self.net.model)
         self.xseg = (
             Network(ensure(root, "face_parsing/xseg_1.onnx")) if hybrid else None
         )
@@ -66,14 +86,20 @@ class Masks:
         )
         self.kernel = np.ones((3, 3), np.uint8)
 
-    def parse(self, crop, mouth_only=False):
+    def input(self, crop):
         rgb = cv2.resize(crop, self.size)[:, :, ::-1].astype(np.float32) / 255
         rgb -= np.float32([0.485, 0.456, 0.406])
         rgb /= np.float32([0.229, 0.224, 0.225])
-        out = self.net.run(rgb.transpose(2, 0, 1)[None])[0]
+        return rgb.transpose(2, 0, 1)
+
+    def parse(self, crop, mouth_only=False):
+        out = self.net.run(self.input(crop)[None])[0]
         if out.ndim != 4 or out.shape[1] != 19:
             raise ValueError(f"Expected BiSeNet [1,19,H,W], received {out.shape}")
-        logits = out[0].astype(np.float32, copy=False)
+        return self.regions(out[0], mouth_only)
+
+    def regions(self, logits, mouth_only):
+        logits = logits.astype(np.float32, copy=False)
 
         def resize(x):
             return cv2.resize(x, (256, 256), interpolation=cv2.INTER_AREA)
@@ -89,7 +115,7 @@ class Masks:
                 logits /= logits.sum(0)
 
             def region(ids):
-                return resize(sum(logits[i] for i in ids)).clip(0,1)
+                return resize(sum(logits[i] for i in ids)).clip(0, 1)
         else:
             labels = logits.argmax(0).astype(np.uint8)
 
@@ -101,7 +127,96 @@ class Masks:
         lips[:116] = 0
         if mouth_only:
             return lips
-        skin = region(self.keep)
+        return self.finish_skin(
+            region(self.keep), region([self.inner]), region([4, 5]), lips
+        )
+
+    def gpu_regions(self, crops, mouth_only):
+        from .accelerator import bound
+        import torch
+        import torch.nn.functional as F
+
+        device = self.device
+        x = self.transfer.upload(np.stack(crops), device)
+        x = x.permute(0, 3, 1, 2).flip(1).float()
+        x = (
+            F.interpolate(x, self.size[::-1], mode="bilinear", align_corners=False)
+            .round_()
+            .div_(255)
+        )
+        if not hasattr(self, "norm"):
+            self.norm = [
+                torch.tensor(v, device=device).view(1, 3, 1, 1)
+                for v in ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
+            ]
+        x = x.sub_(self.norm[0]).div_(self.norm[1]).contiguous()
+        logits = bound(
+            self.net.model,
+            {self.net.inp.name: x},
+            self.net.model.get_outputs()[0].name,
+            (len(crops), 19, *self.size[::-1]),
+        )
+        if self.opt["soft"]:
+            if not hasattr(self, "probabilities"):
+                self.probabilities = bool(
+                    (logits.min() >= 0)
+                    & (logits.max() <= 1)
+                    & ((logits.sum(1) - 1).abs().max() < 0.001)
+                )
+            probs = logits if self.probabilities else logits.softmax(1)
+
+            def region(ids):
+                return sum(probs[:, i] for i in ids).clamp_(0, 1)
+        else:
+            labels = logits.argmax(1)
+
+            def region(ids):
+                return sum((labels == i).float() for i in ids)
+
+        planes = [region([self.inner, self.inner + 1, self.inner + 2])]
+        if not mouth_only:
+            planes.extend([region(self.keep), region([self.inner]), region([4, 5])])
+        small = F.interpolate(torch.stack(planes, 1), (256, 256), mode="area")
+        small[:, 0, :116] = 0
+        data = (
+            self.transfer.download(small.mul_(255).round_().byte()).astype(np.float32)
+            / 255
+        )
+        return [
+            row[0] if mouth_only else self.finish_skin(row[1], row[2], row[3], row[0])
+            for row in data
+        ]
+
+    def many(self, crops, runner, mouth_only=False):
+        from .accelerator import oom
+
+        def parse_group(group):
+            if self.device:
+                try:
+                    return self.gpu_regions(group, mouth_only)
+                except Exception as exc:
+                    if oom(exc) and len(group) > 1:
+                        raise
+                    print("[RV] Mask GPU reduction unavailable", str(exc)[:180])
+                    self.device = None
+            batch = np.stack([self.input(c) for c in group])
+            raw = self.net.run(batch)[0]
+            if raw.shape[:2] != (len(group), 19):
+                raise ValueError("BiSeNet batch mismatch")
+            return [self.regions(r, mouth_only) for r in raw]
+
+        parsed = runner.map("parse", crops, parse_group)
+        if mouth_only:
+            return parsed
+
+        def xseg(group):
+            data = self.xseg.run(np.stack(group).astype(np.float32) / 255)[0]
+            return data.reshape(len(group), 256, 256)
+
+        vis = runner.map("xseg", crops, xseg) if self.xseg else [None] * len(crops)
+        return [np.stack(self.combine(p, v)) for p, v in zip(parsed, vis)]
+
+    def finish_skin(self, skin, inner, eyes, lips):
         if self.opt["soft"]:
             skin = np.clip((skin - 0.08) / 0.82, 0, 1)
         alpha = cv2.erode(skin, self.kernel)
@@ -111,12 +226,20 @@ class Masks:
                 (alpha > 0.45).astype(np.uint8), cv2.DIST_L2, 3
             )
             alpha = blur(alpha, 1.0) * np.clip((distance + 0.5) / edge, 0, 1)
-        return alpha, blur(region([self.inner]), 1.5), blur(region([4, 5]), 1.5), lips
+        return alpha, blur(inner, 1.5), blur(eyes, 1.5), lips
 
     def __call__(self, crop):
-        alpha, inner, eyes, lips = self.parse(crop)
-        if self.xseg:
-            visibility = self.xseg.run(crop[None].astype(np.float32) / 255)[0].squeeze()
+        parsed = self.parse(crop)
+        visibility = (
+            self.xseg.run(crop[None].astype(np.float32) / 255)[0].squeeze()
+            if self.xseg
+            else None
+        )
+        return self.combine(parsed, visibility)
+
+    def combine(self, parsed, visibility):
+        alpha, inner, eyes, lips = parsed
+        if visibility is not None:
             if visibility.shape != (256, 256):
                 raise ValueError("Expected XSeg 256x256")
             visible = np.clip(
@@ -133,38 +256,68 @@ class Masks:
 
 
 # Corresponding MediaPipe mesh points, sampled around lids, brows and lips.
-GROUPS=([33,160,158,133,153,144],[362,385,387,263,373,380],
-        [70,63,105,66,107],[336,296,334,293,300],
-        [61,40,37,0,267,270,291,321,314,17,84,91,13,14,78,308])
-XY=np.stack(np.meshgrid(np.arange(256),np.arange(256)),axis=-1).astype(np.float32)
+GROUPS = (
+    [33, 160, 158, 133, 153, 144],
+    [362, 385, 387, 263, 373, 380],
+    [70, 63, 105, 66, 107],
+    [336, 296, 334, 293, 300],
+    [61, 40, 37, 0, 267, 270, 291, 321, 314, 17, 84, 91, 13, 14, 78, 308],
+)
+XY = np.stack(np.meshgrid(np.arange(256), np.arange(256)), axis=-1).astype(np.float32)
 
 
 class Balanced:
-    def __init__(self,root):
-        self.mesh=Network(ensure(root,"rvstudio/mesh.onnx"),False)
+    def __init__(self, root, gpu=False):
+        self.mesh = Network(ensure(root, "rvstudio/mesh.onnx"), gpu, 2)
 
-    def points(self,crop):
-        pts,confidence,*_=self.mesh.run(crop[None,:,:,::-1].astype(np.float32)/255)
-        xy=pts.reshape(478,3)[:,:2]
-        if confidence.item()<0 or not np.isfinite(xy).all():return None
+    def batch(self, originals, swaps, strength, runner):
+        def points(group):
+            pts, conf = self.mesh.run(
+                np.stack(group)[:, :, :, ::-1].astype(np.float32) / 255
+            )
+            return [
+                xy if c >= 0 and np.isfinite(xy).all() else None
+                for xy, c in zip(
+                    pts.reshape(len(group), 478, 3)[:, :, :2], conf.reshape(len(group))
+                )
+            ]
+
+        n = len(originals)
+        xy = runner.map("mesh", originals + swaps, points)
+        return [self.warp(a, b, s, strength) for a, b, s in zip(xy[:n], xy[n:], swaps)]
+
+    def points(self, crop):
+        pts, confidence, *_ = self.mesh.run(
+            crop[None, :, :, ::-1].astype(np.float32) / 255
+        )
+        xy = pts.reshape(478, 3)[:, :2]
+        if confidence.item() < 0 or not np.isfinite(xy).all():
+            return None
         return xy
 
-    def __call__(self,original,swapped,strength):
-        a,b=self.points(original),self.points(swapped)
-        if a is None or b is None:return swapped
+    def __call__(self, original, swapped, strength):
+        a, b = self.points(original), self.points(swapped)
+        return self.warp(a, b, swapped, strength)
+
+    def warp(self, a, b, swapped, strength):
+        if a is None or b is None:
+            return swapped
         # Separate nearby upper/lower contours with small kernels. Anchor the
         # displacement locally so differences in identity do not move the head.
-        field=np.zeros((256,256,3),np.float32)
+        field = np.zeros((256, 256, 3), np.float32)
         for group in GROUPS:
-            shifts=b[group]-a[group]
-            if np.max(np.linalg.norm(shifts,axis=1))>24:continue
-            shifts-=.45*shifts.mean(0)
-            for pt,shift in zip(a[group],shifts):
-                x,y=np.rint(pt).astype(int)
-                if 0<=x<256 and 0<=y<256:
-                    field[y,x,:2]+=shift.clip(-10,10)
-                    field[y,x,2]+=1
-        smooth=blur(field,4.0)
-        offsets=smooth[:,:,:2]/(smooth[:,:,2:]+.0018)
-        mapping=XY+offsets*strength
-        return cv2.remap(swapped,mapping,None,cv2.INTER_LINEAR,borderMode=cv2.BORDER_REFLECT_101)
+            shifts = b[group] - a[group]
+            if np.max(np.linalg.norm(shifts, axis=1)) > 24:
+                continue
+            shifts -= 0.45 * shifts.mean(0)
+            for pt, shift in zip(a[group], shifts):
+                x, y = np.rint(pt).astype(int)
+                if 0 <= x < 256 and 0 <= y < 256:
+                    field[y, x, :2] += shift.clip(-10, 10)
+                    field[y, x, 2] += 1
+        smooth = blur(field, 4.0)
+        offsets = smooth[:, :, :2] / (smooth[:, :, 2:] + 0.0018)
+        mapping = XY + offsets * strength
+        return cv2.remap(
+            swapped, mapping, None, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101
+        )

@@ -1,0 +1,333 @@
+"""Bounded model batches, device buffers and safe ONNX fallbacks."""
+
+import cv2
+from functools import lru_cache
+import numpy as np
+
+
+def oom(exc):
+    return isinstance(exc, MemoryError) or any(
+        s in str(exc).lower()
+        for s in (
+            "out of memory",
+            "failed to allocate",
+            "cuda_error_out_of_memory",
+            "cudamalloc",
+            "bad_alloc",
+            "cuda failure 2:",
+        )
+    )
+
+
+def reclaim():
+    import torch
+
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+class Batches:
+    def __init__(self, cfg, stats):
+        import torch
+
+        size = min(cfg["batch_size"], cfg.get("frames", 32))
+        cuda = torch.cuda.is_available()
+        free = torch.cuda.mem_get_info()[0] // 1048576 if cuda else 0
+        budget = max(1, free - 1536) if cfg.get("adaptive", True) else 65536
+        self.limits = cfg["model_limits"] = {
+            "swap": min(
+                32,
+                size * (cfg.get("boost", 128) // 128) ** 2,
+                max(1, budget // 200) if cuda else 16,
+            ),
+            "parse": min(size, 8, max(1, budget // 480) if cuda else 4),
+            "xseg": min(size, 8, max(1, budget // 280) if cuda else 4),
+            "mesh": min(2 * size, 16),
+            "portrait": min(
+                size,
+                min(4, max(1, int(cfg.get("lp_limit", 2)))),
+                max(1, budget // 1600) if cuda else 2,
+            ),
+        }
+        self.stats = stats
+        print(
+            "[RV] True Batch limits", self.limits, "free MiB", free if cuda else "CPU"
+        )
+
+    def map(self, name, items, run):
+        out = []
+        while len(out) < len(items):
+            part = items[len(out) : len(out) + self.limits[name]]
+            try:
+                with self.stats.stage("batch_" + name):
+                    result = run(part)
+                    if len(result) != len(part):
+                        raise ValueError("Unexpected output batch size")
+            except Exception as exc:
+                if len(part) == 1:
+                    raise
+                if not oom(exc) and name == "portrait":
+                    raise
+                self.limits[name] = max(1, len(part) // 2) if oom(exc) else 1
+                print("[RV]", name, "retry batch", self.limits[name], str(exc)[:180])
+            else:
+                out.extend(result)
+                self.stats.counts[name + "_items"] += len(part)
+                continue
+            reclaim()
+        return out
+
+
+class Transfers:
+    """One owner per inference lane. Synchronize at ORT and host-read boundaries."""
+
+    def __init__(self):
+        self.buffers = {}
+        self.streams = {}
+
+    def upload(self, x, device, slot=0):
+        import torch
+
+        src = torch.from_numpy(np.ascontiguousarray(x))
+        if device.type != "cuda":
+            return src
+        if device not in self.streams:
+            self.streams[device] = torch.cuda.Stream(device=device)
+        stream = self.streams[device]
+        buf, event = self.buffers.get(slot, (None, None))
+        if event is not None:
+            event.synchronize()
+        if buf is None or buf.numel() < src.numel() or buf.dtype != src.dtype:
+            buf = torch.empty(src.numel(), dtype=src.dtype, pin_memory=True)
+        view = buf[: src.numel()].view_as(src)
+        view.copy_(src)
+        with torch.cuda.stream(stream):
+            tensor = view.to(device, non_blocking=True)
+            event = stream.record_event()
+        self.buffers[slot] = (buf, event)
+        current = torch.cuda.current_stream(device)
+        current.wait_event(event)
+        tensor.record_stream(current)
+        return tensor
+
+    def download(self, tensor):
+        import torch
+
+        if not tensor.is_cuda:
+            return tensor.numpy()
+        buf, _ = self.buffers.get("out", (None, None))
+        if buf is None or buf.numel() < tensor.numel() or buf.dtype != tensor.dtype:
+            buf = torch.empty(tensor.numel(), dtype=tensor.dtype, pin_memory=True)
+            self.buffers["out"] = (buf, None)
+        view = buf[: tensor.numel()].view_as(tensor)
+        view.copy_(tensor, non_blocking=True)
+        torch.cuda.current_stream(tensor.device).synchronize()
+        return view.numpy().copy()
+
+
+def cuda_device(session):
+    import torch
+
+    if (
+        torch.cuda.is_available()
+        and session.get_providers()[0] == "CUDAExecutionProvider"
+    ):
+        return torch.device(
+            "cuda",
+            int(
+                session.get_provider_options()["CUDAExecutionProvider"].get(
+                    "device_id", 0
+                )
+            ),
+        )
+
+
+def bound(session, inputs, output, shape):
+    import torch
+
+    device = next(iter(inputs.values())).device
+    io = session.io_binding()
+    for name, x in inputs.items():
+        assert x.is_contiguous() and x.dtype == torch.float32
+        io.bind_input(
+            name, "cuda", device.index, np.float32, tuple(x.shape), x.data_ptr()
+        )
+    y = torch.empty(shape, device=device, dtype=torch.float32)
+    io.bind_output(output, "cuda", device.index, np.float32, tuple(shape), y.data_ptr())
+    torch.cuda.current_stream(device).synchronize()
+    session.run_with_iobinding(io)
+    io.synchronize_outputs()
+    return y
+
+
+@lru_cache(maxsize=1)
+def dynamic_session(path, stamp, providers, device_id):
+    """Change only batch axes and per-sample reshape constants in a private copy."""
+    import onnx
+    import onnxruntime as ort
+    from onnx import numpy_helper
+
+    graph_model = onnx.load(str(path), load_external_data=False)
+    g = graph_model.graph
+    if any(i.data_location == onnx.TensorProto.EXTERNAL for i in g.initializer):
+        raise ValueError("External weights require original session")
+    for item in [*g.input, *g.output]:
+        if item.name in {i.name for i in g.initializer}:
+            continue
+        item.type.tensor_type.shape.dim[0].dim_param = "rv_batch"
+    del g.value_info[:]
+    constants = {i.name: i for i in g.initializer}
+    for node in g.node:
+        if (
+            node.op_type == "Constant"
+            and node.attribute
+            and node.attribute[0].name == "value"
+        ):
+            constants[node.output[0]] = node.attribute[0].t
+        if node.op_type == "Reshape" and node.input[1] in constants:
+            shape = numpy_helper.to_array(constants[node.input[1]])
+            if (
+                shape.ndim == 1
+                and len(shape) == 4
+                and shape[0] == 1
+                and tuple(shape[2:]) == (1, 1)
+                and shape[1] > 1
+            ):
+                name = "rv_shape_" + str(len(g.initializer))
+                g.initializer.append(
+                    numpy_helper.from_array(np.array([0, *shape[1:]], np.int64), name)
+                )
+                node.input[1] = name
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 2
+    providers = [
+        (p, {"device_id": device_id}) if p == "CUDAExecutionProvider" else p
+        for p in providers
+    ]
+    return ort.InferenceSession(
+        graph_model.SerializeToString(), sess_options=opts, providers=providers
+    )
+
+
+class Swapper:
+    def __init__(self, model, identity, path, runner):
+        self.runner = runner
+        self.model = model
+        self.session = self.original = model.session
+        self.names = model.input_names
+        self.output = model.output_names[0]
+        latent = np.dot(identity.normed_embedding.reshape(1, -1), model.emap)
+        self.vec = (latent / max(np.linalg.norm(latent), 1e-9)).astype(np.float32)
+        self.vectors = np.repeat(self.vec, 32, axis=0)
+        self.gpu_vec = None
+        self.transfer = Transfers()
+        self.validated = False
+        providers = tuple(self.session.get_providers())
+        print("[RV] INSwapper", providers, [i.shape for i in self.session.get_inputs()])
+        if runner.limits["swap"] > 1 and any(
+            i.shape[0] == 1 for i in self.session.get_inputs()
+        ):
+            try:
+                if providers[0] not in (
+                    "CUDAExecutionProvider",
+                    "CPUExecutionProvider",
+                ):
+                    raise ValueError("Unsupported dynamic provider")
+                device = (
+                    self.session.get_provider_options()
+                    .get("CUDAExecutionProvider", {})
+                    .get("device_id", "0")
+                )
+                self.session = dynamic_session(
+                    path, path.stat().st_mtime_ns, providers, device
+                )
+                if self.session.get_providers()[0] != providers[0]:
+                    raise ValueError("Provider changed")
+            except Exception as e:
+                self.fallback(e)
+        self.device = cuda_device(self.session)
+
+    def fallback(self, reason):
+        print("[RV] INSwapper using original batch 1:", str(reason)[:200])
+        if self.session is not self.original:
+            dynamic_session.cache_clear()
+        self.session = self.original
+        self.runner.limits["swap"] = 1
+        self.device = None
+
+    def raw(self, session, blob):
+        return session.run(
+            [self.output], dict(zip(self.names, (blob, self.vectors[: len(blob)])))
+        )[0]
+
+    def validate(self):
+        # Distinct inputs catch accidental broadcasting of the first face.
+        probes = np.random.default_rng(16).random((2, 3, 128, 128), dtype=np.float32)
+        ref = np.concatenate([self.raw(self.original, p[None]) for p in probes])
+        actual = self.raw(self.session, probes)
+        if (
+            actual.shape != ref.shape
+            or not np.isfinite(actual).all()
+            or not np.allclose(actual, ref, rtol=0.002, atol=0.003)
+        ):
+            raise ValueError("Batch verification failed")
+        self.validated = True
+        print("[RV] Verified INSwapper batch against two single calls")
+
+    def predict(self, faces):
+        n = len(faces)
+        if (n > 1 or self.session is not self.original) and not self.validated:
+            try:
+                self.validate()
+            except Exception as e:
+                self.fallback(e)
+                if n > 1:
+                    raise ValueError("Cannot validate dynamic INSwapper") from e
+        if self.device:
+            try:
+                import torch
+
+                if self.gpu_vec is None:
+                    self.gpu_vec = torch.from_numpy(self.vectors).to(self.device)
+                x = self.transfer.upload(np.stack(faces), self.device)
+                x = x.permute(0, 3, 1, 2).flip(1).contiguous().float().div_(255)
+                y = bound(
+                    self.session,
+                    {self.names[0]: x, self.names[1]: self.gpu_vec[:n]},
+                    self.output,
+                    (n, 3, 128, 128),
+                )
+                return self.transfer.download(
+                    y.mul_(255).clamp_(0, 255).byte().flip(1).permute(0, 2, 3, 1)
+                )
+            except Exception as exc:
+                if oom(exc) and n > 1:
+                    raise
+                print("[RV] swap I/O binding disabled", str(exc)[:160])
+                self.device = None
+        blob = cv2.dnn.blobFromImages(faces, 1 / 255, (128, 128), swapRB=True)
+        try:
+            y = self.raw(self.session, blob)
+        except Exception as exc:
+            if n != 1 or self.session is self.original:
+                raise
+            self.fallback(exc)
+            y = self.raw(self.original, blob)
+        return np.clip(y.transpose(0, 2, 3, 1)[:, :, :, ::-1] * 255, 0, 255).astype(
+            np.uint8
+        )
+
+    def swap(self, crops, factor):
+        tiles = [
+            crop[y::factor, x::factor]
+            for crop in crops
+            for y in range(factor)
+            for x in range(factor)
+        ]
+        out = self.runner.map("swap", tiles, self.predict)
+        return (
+            np.stack(out)
+            .reshape(len(crops), factor, factor, 128, 128, 3)
+            .transpose(0, 3, 1, 4, 2, 5)
+            .reshape(len(crops), 128 * factor, 128 * factor, 3)
+        )

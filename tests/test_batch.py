@@ -1,0 +1,163 @@
+"""Offline batch regression tests with no model downloads or ComfyUI server."""
+
+from pathlib import Path
+import sys
+from types import ModuleType, SimpleNamespace
+import tempfile
+import unittest
+from collections import Counter
+from contextlib import nullcontext
+
+import numpy as np
+
+mod = ModuleType("rv_batch_tests")
+mod.__path__ = [str(Path(__file__).resolve().parents[1])]
+sys.modules[mod.__name__] = mod
+from rv_batch_tests.accelerator import Batches, Swapper
+from rv_batch_tests.groups import grouped
+from rv_batch_tests.quality import boost
+
+
+class FakeSession:
+    def __init__(self, broken=False):
+        self.broken = broken
+
+    def get_providers(self):
+        return ["CPUExecutionProvider"]
+
+    def get_inputs(self):
+        return [
+            SimpleNamespace(shape=[None, 3, 128, 128]),
+            SimpleNamespace(shape=[None, 512]),
+        ]
+
+    def run(self, outputs, feeds):
+        x = feeds["image"]
+        assert len(feeds["identity"]) == len(x)
+        if self.broken:
+            x = np.repeat(x[:1], len(x), axis=0)
+        return [1 - x]
+
+
+class TestGroups(unittest.TestCase):
+    def setUp(self):
+        def stage(name):
+            self.stats.counts[name] += 1
+            return nullcontext()
+
+        self.stats = SimpleNamespace(stage=stage, counts=Counter())
+        self.model = SimpleNamespace(
+            session=FakeSession(),
+            input_names=["image", "identity"],
+            output_names=["out"],
+            emap=np.eye(4),
+            input_size=(128, 128),
+        )
+        self.identity = SimpleNamespace(normed_embedding=np.ones(4))
+        self.path = Path("unused")
+
+    def test_pixel_boost(self):
+        points = np.float32([[36, 50], [78, 50], [56, 69], [40, 95], [71, 95]])
+        for factor in [1, 2, 3, 4]:
+            size = factor * 128
+            images = list(
+                np.random.default_rng(size).integers(
+                    0, 256, (3, size, size, 3), dtype=np.uint8
+                )
+            )
+            runner = Batches(dict(batch_size=3, boost=size), self.stats)
+            swap = Swapper(self.model, self.identity, self.path, runner)
+            actual = swap.swap(images, factor)
+            for crop, out in zip(images, actual):
+                expected = boost(
+                    self.model,
+                    crop.copy(),
+                    SimpleNamespace(kps=points * factor),
+                    self.identity,
+                    points,
+                    size,
+                )
+                # OpenCV transparent interpolation leaves the outer boundary untouched.
+                np.testing.assert_array_equal(expected[1:-1, 1:-1], out[1:-1, 1:-1])
+
+    def test_retry_and_validation(self):
+        runner = Batches(dict(batch_size=8), self.stats)
+
+        def limited(part):
+            if len(part) > 2:
+                raise MemoryError("out of memory")
+            return part
+
+        self.assertEqual(runner.map("parse", list(range(9)), limited), list(range(9)))
+        self.assertLessEqual(runner.limits["parse"], 2)
+        self.model.session = FakeSession(True)
+        swap = Swapper(self.model, self.identity, self.path, runner)
+        result = swap.swap([np.full((128, 128, 3), n, np.uint8) for n in (0, 255)], 1)
+        self.assertEqual(runner.limits["swap"], 1)
+        self.assertEqual(list(result[:, 0, 0, 0]), [255, 0])
+
+    def test_order_and_tail(self):
+        seen = []
+
+        def finish(row):
+            seen.append(int(row[0]))
+            return seen[-1]
+
+        engine = SimpleNamespace(
+            cfg=dict(batch_size=2),
+            prepare=lambda imgs: imgs,
+            infer=lambda rows: rows,
+            finish=finish,
+        )
+        data = [np.array([k]) for k in range(4)]
+        output = list(
+            grouped(
+                [data[k] for k in [0, 1, 1, 1, 2, 2, 3]],
+                engine,
+                lambda: None,
+                lambda x: x,
+            )
+        )
+        self.assertEqual(output, [0, 1, 1, 1, 2, 2, 3])
+        self.assertEqual(seen, [0, 1, 2, 3])
+
+    def test_static_onnx(self):
+        import onnx
+        import onnxruntime
+        from onnx import helper as h
+
+        sh = [1, 3, 128, 128]
+
+        def info(name, size):
+            return h.make_tensor_value_info(name, onnx.TensorProto.FLOAT, size)
+
+        graph = h.make_graph(
+            [h.make_node("Identity", ["image"], ["out"])],
+            "tiny",
+            [info("image", sh), info("identity", [1, 4])],
+            [info("out", sh)],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fixture.onnx"
+            onnx.save(
+                h.make_model(
+                    graph, opset_imports=[h.make_opsetid("", 17)], ir_version=9
+                ),
+                path,
+            )
+            original = path.read_bytes()
+            self.model.session = onnxruntime.InferenceSession(
+                str(path), providers=["CPUExecutionProvider"]
+            )
+            runner = Batches(dict(batch_size=4), self.stats)
+            swap = Swapper(self.model, self.identity, path, runner)
+            data = np.random.default_rng(21).integers(
+                0, 256, (4, 128, 128, 3), dtype=np.uint8
+            )
+            np.testing.assert_allclose(swap.swap(data, 1), data, atol=1)
+            self.assertEqual(self.stats.counts["batch_swap"], 1)
+            self.assertEqual(original, path.read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -101,7 +101,7 @@ class Restore:
                     0.65,
                     np.float64 if "double" in i.type else np.float32,
                 )
-            x = model.run(None, args)[0][0].transpose(1, 2, 0)[:, :, ::-1]
+            x = model.run(self.net.outputs, args)[0][0].transpose(1, 2, 0)[:, :, ::-1]
             result = np.clip((x + 1) * 127.5, 0, 255).astype(np.uint8)
         else:
             result = cv2.addWeighted(

@@ -1,4 +1,4 @@
-# RV Studio 1.5 for ComfyUI
+# RV Studio 1.6 for ComfyUI
 
 Five ComfyUI nodes for ReActor video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
@@ -45,7 +45,7 @@ Restart ComfyUI, refresh the browser with **Ctrl+F5**, and drag [RVStudio-Video-
 
 1. In **Load Video**, select a thumbnail and pause on a frame with a clear view of the face. Use **Set IN** and **Set OUT**, or drag either end of the green selection bar. These controls update the directly connected FaceSwap node.
 2. Choose a portrait in **Load Image**. To use a saved identity instead, connect a ReActor `FACE_MODEL` to `face_model`. It takes priority when both inputs are connected.
-3. Start with a three-second selection, source FPS, two parallel frames, **Balanced** expression mode, strength **0.8**, and **Hybrid** masking.
+3. Start with a three-second selection, source FPS, True Batch with Batch Size 4, **Balanced** expression mode, strength **0.8**, and **Hybrid** masking.
 4. Click **Preview Frame** to check an expression or **Preview Clip** for 1–3 seconds of motion. Use the **Before / After** slider in the third node. The example saves the processed still as an RVPreview PNG. Clip previews stay in the temp folder.
 5. Click **Run** to process and save the selected range. Each run creates a uniquely named output.
 
@@ -76,7 +76,8 @@ Supported formats include PNG, JPEG, WebP, GIF, BMP and AVIF, depending on brows
 | --- | --- |
 | Start and duration | Times are in seconds. A duration of 0 processes the rest of the video. |
 | FPS | 0 uses the average source FPS. Higher output rates repeat frames without motion interpolation. |
-| Parallel frames | 1–8 workers. Frames are written in order. |
+| Processing Mode | Legacy keeps independent frame workers. True Batch groups aligned faces and Pixel Boost tiles for compatible models. |
+| Batch Size | 1–32 frames in True Batch or 1–8 workers in Legacy. The API field remains `parallel_frames` for compatibility. |
 | Balanced | An ONNX MediaPipe model estimates 478 landmarks on both faces. Selected eyelid, eyebrow and lip contours guide local corrections. If the mesh cannot find a face, geometric correction is skipped. |
 | LivePortrait | Transfers expression from the original frame while retaining appearance and pose from the swapped face. Uses CUDA FP16 autocast when available or slower CPU FP32. |
 | Off | Uses the ReActor result with the selected mask. |
@@ -91,6 +92,26 @@ Supported formats include PNG, JPEG, WebP, GIF, BMP and AVIF, depending on brows
 **Mask Settings** adjust mouth and eye preservation, opacity, erosion and feathering. In Preview Frame, select Swapped, Original, Mask, Overlay or Occlusion. Occlusion shows XSeg obstacles inside the aligned face region and requires Hybrid mode.
 
 To inspect the first processed frame separately, connect `first_mask` to **Convert Mask to Image → Preview Image**. White favors the swap and black preserves the original. A frame with no detected face gives a black mask. Thin objects, profiles and poor lighting can still cause artifacts. Use Preview Clip to assess motion. Preview Frame starts without history.
+
+### True Batch in 1.6
+
+The example selects **True Batch** and **Batch Size 4**. Existing 1.5 workflows default to Legacy. Start with a short clip and compare the two modes on the same scene. Keep **Smart dual parsing** off for the closest match to full lip protection.
+
+- A preparation thread decodes, tracks, detects and aligns faces. A second thread runs inference while the consumer finishes earlier frames and feeds the encoder in order. Detection and optional restoration still process individual faces. Repeat timestamps reuse the result. The queue limits the number of large decoded frames in memory.
+- Each face contributes 1, 4, 9 or 16 tiles at Pixel Boost 128, 256, 384 or 512. The swap stage shares the normalized source identity across tiles and frames. Model batch sizes are upper bounds. For example, eight frames at 384 create 72 tiles, which may run as 32 + 32 + 8.
+- For a fixed single-image INSwapper graph, RV Studio attempts a private dynamic ONNX session in memory using the ONNX package from ReActor. Original files are unchanged. Two different inputs are checked against individual predictions. If conversion or validation fails, look for **original batch 1** in the console. Compatible downstream models still batch. The dynamic session may require additional host and GPU memory.
+- BiSeNet requests just its primary output. CUDA I/O binding can keep the swap and segmentation outputs on the GPU for reduction. Pinned host buffers and an upload stream are reused. Explicit synchronization protects ONNX and host reads. Unsupported bindings fall back to regular ONNX calls. Minor pixel differences are possible from rounding and GPU precision.
+- LivePortrait reuses one model set across jobs and downsamples to 256 px before returning byte images. CUDA autocast is automatic. Optional `RV_COMPILE=1` enables experimental PyTorch compilation for the generator and warper on compatible CUDA systems. Leave this unset on systems without a working compiler.
+- Memory heuristics cap individual stages. Recoverable allocation failures retry smaller groups before any temporal changes are committed. A single item can still exceed available memory. Reduce Batch Size or switch to Legacy if necessary.
+- **Smart dual parsing** in True Batch skips some secondary lip checks based on mouth opening, visibility and image differences, with periodic checks. This optional shortcut can miss displaced lips. Keep full parsing for challenging occlusions.
+
+### Hardware benchmark
+
+Pause on a visible face and open **Performance → Run Hardware Benchmark**. Keep Load → Swap → Preview & Save connected. The test uses up to 16 decoded frames and submits a temporary preview without saving a PNG or exporting a video. It may take several minutes on CPU. It measures processing throughput after warm-up with analysis caching disabled. Model setup, initial decoding and encoding are excluded.
+
+The test compares Legacy with two workers and True Batch sizes 2, 4, 8 and 16 that fit the sample. On CUDA it also tests CPU mask postprocessing, GPU mesh inference for Balanced, or LivePortrait limits of 1, 2 and 4 where the batch allows. The best measured mode and size are applied to the node. Save the workflow to keep them. Extra settings are stored in the RV Studio cache by hardware and configuration. Hover over the benchmark result for individual trials. Short clips and competing workloads can affect rankings.
+
+The console reports model providers, limits and retries. In Performance, `batch_swap` counts grouped calls (including retries) and `swap_items` counts completed tiles. The validation calls are separate. The face count and output FPS are per video frame.
 
 ### Stability & Protection
 
@@ -110,7 +131,7 @@ The second node has a separate stability preset. It leaves expression mode, Pixe
 ## Performance and batch processing
 
 - The analysis cache stores original detections and masks separately from corrected lip masks keyed by the processed crop. Its keys include frame or crop content and analysis settings. The SQLite database is limited to about 2 GiB. Thumbnails and metadata are stored separately under `ComfyUI/user/rvstudio_cache` or `RV_CACHE_DIR`. These files can contain sensitive imagery and facial data. Close ComfyUI before removing the cache directory. Disabling analysis caching leaves existing data on disk.
-- Optional optical flow tracking predicts positions for up to four frames between detections. It is off by default. **Limit workers by VRAM** uses a heuristic. If memory runs low, reduce parallel frames to 1 or start ComfyUI with `RV_MASK_CPU=1`. LivePortrait generates one frame at a time while other stages can process frames in parallel.
+- Optional optical flow tracking predicts positions for up to four frames between detections. It is off by default. **Limit workers by VRAM** uses a heuristic. If memory runs low, reduce parallel frames to 1 or start ComfyUI with `RV_MASK_CPU=1`. Legacy serializes LivePortrait generation. True Batch groups expression transfers subject to memory limits.
 - **Try NVIDIA decode** enables PyAV CUDA decoding. If opening the stream fails, the node retries on CPU. Disable it if your driver fails during playback.
 - Use **Ctrl** or **Shift** while clicking server thumbnails, then click **Queue selected**. Each video runs as a separate ComfyUI job. All selected videos share the time range. Face locking is cleared for multi-video jobs.
 - For multiple identities, open **Batch** in FaceSwap and choose images from the root of `input`. Use the standard Load Image node with the FACE_MODEL socket disconnected. **Queue references** processes the current video. **Queue selected** combines selected videos and references.
@@ -147,6 +168,6 @@ venv\Scripts\python.exe custom_nodes\RVStudio\assets.py --liveportrait
 
 Run `python tests/smoke.py` from the RVStudio directory in your ComfyUI environment. The offline test uses synthetic video to check registration, workflow connections, frame selection, previews, audio, export, caching and Pixel Boost sample assembly.
 
-Expression and mask models were tested on CPU. Video integration tests used a simulated ReActor swap. Gallery tests used ComfyUI frontend 1.61.20 with a simulated backend. A full Windows installation, RTX 3060 CUDA processing and NVENC have not been verified in that test environment.
+Run `python tests/test_batch.py` for static ONNX conversion, Pixel Boost reconstruction, ordering, fallback and memory retry checks. This requires ONNX and PyTorch. Expression and mask models were tested on CPU. Video integration tests used a simulated ReActor swap. Gallery tests used ComfyUI frontend 1.61.20 with a simulated backend. A full Windows installation, RTX 3060 CUDA processing and NVENC have not been verified in that test environment.
 
 LivePortrait modules in `lp/` come from [KwaiVGI/LivePortrait](https://github.com/KwaiVGI/LivePortrait/tree/main/src/modules) under the [MIT license](lp/LICENSE). [LivePortrait weights](https://huggingface.co/KlingTeam/LivePortrait), [MediaPipe ONNX](https://huggingface.co/senty-au/face_landmarks_detector-ONNX) and [BiSeNet and XSeg](https://github.com/facefusion/facefusion-assets/releases/tag/models-3.1.0) have their own terms. Model weights are downloaded separately. Use footage and likenesses you have permission to use.

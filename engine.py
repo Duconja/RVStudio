@@ -39,14 +39,6 @@ def composite(
     original = cv2.warpAffine(frame, matrix, (256, 256))
     with stats.stage("mask"):
         alpha, inner, eyes, visible, lips = masks(original)
-    support = alpha.copy()
-    erode = int(cfg.get("erode", 0))
-    if erode:
-        alpha = cv2.erode(alpha, np.ones((erode * 2 + 1,) * 2, np.uint8))
-    feather = float(cfg.get("feather", 0))
-    if feather:
-        alpha = np.minimum(visible, cv2.GaussianBlur(alpha, (0, 0), feather))
-    alpha = np.minimum(alpha, np.clip(support * 3, 0, 1))
     # Transform only the change introduced by the expression pass. Retain
     # native-resolution ReActor details and untouched background outside it.
     delta = None
@@ -57,11 +49,6 @@ def composite(
         delta = adapted.astype(np.float32) - base
         if not isinstance(method, Balanced):
             delta *= min(1.0, strength * 1.25)
-        alpha *= 1 - np.clip(
-            strength * (cfg.get("mouth", 0.95) * inner + cfg.get("eyes", 0.34) * eyes),
-            0,
-            1,
-        )
     generated = lips
     if opt["dual"] and opt["protection"] != "Normal":
         with stats.stage("dual_parse"):
@@ -70,6 +57,53 @@ def composite(
             else:
                 candidate = np.clip(base + delta, 0, 255).astype(np.uint8)
             generated = parse_lips(candidate)
+    return blend(
+        frame,
+        swapped,
+        face,
+        matrix,
+        original,
+        (alpha, inner, eyes, visible, lips),
+        delta,
+        generated,
+        strength,
+        cfg,
+        stats,
+        opt,
+        history,
+    )
+
+
+def blend(
+    frame,
+    swapped,
+    face,
+    matrix,
+    original,
+    parsed,
+    delta,
+    generated,
+    strength,
+    cfg,
+    stats,
+    opt,
+    history,
+):
+    alpha, inner, eyes, visible, lips = parsed
+    support = alpha.copy()
+    erode = int(cfg.get("erode", 0))
+    if erode:
+        alpha = cv2.erode(alpha, np.ones((erode * 2 + 1,) * 2, np.uint8))
+    feather = float(cfg.get("feather", 0))
+    if feather:
+        alpha = np.minimum(visible, cv2.GaussianBlur(alpha, (0, 0), feather))
+    alpha = np.minimum(alpha, np.clip(support * 3, 0, 1))
+    if delta is not None:
+        alpha *= 1 - np.clip(
+            strength * (cfg.get("mouth", 0.95) * inner + cfg.get("eyes", 0.34) * eyes),
+            0,
+            1,
+        )
     aligned = cv2.transform(face.kps[None], matrix)[0]
     guard = mouth_guard(
         lips, generated, np.minimum(visible, np.minimum(1, support * 3)), aligned, opt
@@ -186,16 +220,19 @@ def prepare(
 
     print(f"[RV] Expression {mode} | strength {strength} | occlusion {occlusion}")
     opt = settings(cfg)
-    masks = Masks(root, occlusion == "Hybrid", opt)
+    batch = cfg.get("processing") == "True Batch"
+    masks = Masks(
+        root, occlusion == "Hybrid", opt, batch and cfg.get("gpu_masks", True)
+    )
     history = History(opt["history"]) if opt["temporal"] and opt["history"] else None
     print("[RV] Mask protection", opt)
     method = None
     if strength > 0 and mode == "LivePortrait":
-        from .portrait import Portrait
+        from .portrait import get_portrait
 
-        method = Portrait(root)
+        method = get_portrait(root, os.getenv("RV_COMPILE") == "1")
     elif strength > 0 and mode == "Balanced":
-        method = Balanced(root)
+        method = Balanced(root, batch and cfg.get("gpu_mesh", False))
     points = np.array(ARCFACE_STD_POINTS, dtype=np.float32, copy=True)
     points[:, 0] += 8
     # DirectML sessions disallow concurrent Run calls. Keep independent stages separate.
@@ -210,7 +247,7 @@ def prepare(
     det_files = sorted((root / "insightface" / "models" / "buffalo_l").glob("*.onnx"))
     version = [(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in det_files]
     cache = Cache(
-        f"RV14|{opt['soft']}|{opt['edge']}|{opt['sensitivity']}|{version}|{masks.version}|{masks.standard}|{occlusion}|{type(detector)}",
+        f"RV16|{masks.device}|{opt['soft']}|{opt['edge']}|{opt['sensitivity']}|{version}|{masks.version}|{masks.standard}|{occlusion}|{type(detector)}",
         stats,
         cfg.get("cache", True),
     )
@@ -322,5 +359,57 @@ def prepare(
             return result
 
         process.finalize = finalize
-    process.close = cache.close
+
+    def close():
+        cache.close()
+        if mode == "LivePortrait":
+            import torch
+
+            if (
+                torch.cuda.is_available()
+                and torch.cuda.mem_get_info()[0] < 1536 * 1048576
+            ):
+                from .portrait import cached
+                from .accelerator import dynamic_session
+
+                cached.cache_clear()
+                dynamic_session.cache_clear()
+                print("[RV] Releasing cached networks under memory pressure")
+
+    process.close = close
+    if batch:
+        from .groups import BatchEngine
+
+        try:
+            process.group = BatchEngine(
+                swapper,
+                face_model,
+                weights,
+                points,
+                restore,
+                masks,
+                method,
+                strength,
+                cache,
+                history,
+                cfg,
+                stats,
+                getattr(process, "plan", detect),
+                blend,
+            )
+        except BaseException:
+            cache.close()
+            raise
+
+    def reset():
+        if history:
+            history.reset()
+        if hasattr(process, "plan"):
+            process.plan = Track(detect)
+            if batch:
+                process.group.detect = process.plan
+        if batch:
+            process.group.index = process.group.grace = 0
+
+    process.reset = reset
     return process

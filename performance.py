@@ -77,8 +77,28 @@ class Cache:
             self.db = None
 
     def get(self, kind, img, compute):
+        key, value = self.lookup(kind, img)
+        if value is not None:
+            return value
+        return self.store(key, compute())
+
+    def many(self, kind, images, compute, shape):
+        entries = [self.lookup(kind, img) for img in images]
+        missing = [img for img, (_, value) in zip(images, entries) if value is None]
+        fresh = iter(compute(missing)) if missing else iter(())
+        out = []
+        for key, value in entries:
+            if value is None:
+                raw = np.rint(next(fresh).clip(0, 1) * 255).astype(np.uint8)
+                value = self.store(key, raw.tobytes())
+            out.append(
+                np.frombuffer(value, np.uint8).reshape(shape).astype(np.float32) / 255
+            )
+        return out
+
+    def lookup(self, kind, img):
         if not self.db:
-            return compute()
+            return None, None
         h = hashlib.blake2b(
             self.scope + kind.encode() + str(img.shape).encode(), digest_size=20
         )
@@ -92,15 +112,20 @@ class Cache:
                 if row:
                     buf = zlib.decompress(row[0])
                     self.stats.counts[kind + "_hits"] += 1
-                    return buf
+                    return key, buf
             except (sqlite3.Error, zlib.error):
                 pass
-        value = compute()
+        return key, None
+
+    def store(self, key, value):
+        if key is None:
+            return value
+        packed = zlib.compress(value, 1)
         with self.lock:
             try:
                 self.db.execute(
                     "INSERT OR REPLACE INTO cache VALUES(?,?)",
-                    (key, zlib.compress(value, 1)),
+                    (key, packed),
                 )
             except sqlite3.Error:
                 try:

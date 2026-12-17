@@ -199,6 +199,10 @@ def pixels(frame):
 
 
 def ordered(frames, process, workers, check):
+    if hasattr(process,"group"):
+        from .groups import grouped
+        yield from grouped(frames,process.group,check,pixels)
+        return
     queue = deque()
     last = None
     future = None
@@ -282,7 +286,7 @@ def render(
                 f"\n[RV] {Path(source).name} | {seconds:.3f} s | {total} frames | {float(native):.3f} FPS"
             )
             print(
-                f"[RV] Start {start:.3f} s | {length:.3f} s | {count} frames | {float(rate):.3f} FPS | workers {workers}",
+                f"[RV] Start {start:.3f} s | {length:.3f} s | {count} frames | {float(rate):.3f} FPS | {cfg.get('processing','Legacy')} x{workers}",
                 flush=True,
             )
             process = prepare()
