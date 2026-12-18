@@ -18,7 +18,7 @@ def profile(cfg, mode, mask):
 
     gpu = torch.cuda.get_device_name() if torch.cuda.is_available() else "cpu"
     params = [
-        "161",
+        "162",
         gpu,
         torch.__version__,
         onnxruntime.__version__,

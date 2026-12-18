@@ -10,7 +10,7 @@ from .expressions import Balanced
 from .quality import boost
 
 
-def back(frame, face, matrix, boosted):
+def back(frame, face, matrix, boosted, stats=None):
     inv = cv2.invertAffineTransform(matrix)
     h, w = frame.shape[:2]
     result = frame.copy()
@@ -50,9 +50,22 @@ def back(frame, face, matrix, boosted):
     k = max(span // 10, 10)
     alpha = cv2.erode(alpha, np.ones((k, k), np.uint8))
     k = max(span // 20, 5) * 2 + 1
-    a = cv2.GaussianBlur(alpha, (k, k), 0)[..., None] / 255
+    with stats.stage("paste_blur") if stats else nullcontext():
+        if k >= 81 and alpha.size >= 800000:
+            g = cv2.getGaussianKernel(k, 0, cv2.CV_32F)
+            a = cv2.filter2D(alpha, -1, g @ g.T)
+            np.clip(a, 0, 255, out=a)
+        else:
+            a = cv2.GaussianBlur(alpha, (k, k), 0)
     roi = result[y0:y1, x0:x1]
-    roi[:] = a * tile + (1 - a) * roi
+    a /= 255
+    weights = cv2.merge((a, a, a))
+    fg = cv2.multiply(weights, tile, dtype=cv2.CV_32F)
+    cv2.subtract((1.0, 1.0, 1.0, 0.0), weights, dst=weights)
+    cv2.multiply(weights, roi, dst=weights, dtype=cv2.CV_32F)
+    cv2.add(fg, weights, dst=fg)
+    np.clip(fg, 0, 255, out=fg)
+    roi[:] = fg
     return result
 
 
@@ -148,7 +161,9 @@ class BatchEngine:
                 faces = self.swap.swap([r.crop for r in active], self.size // 128)
                 with self.stats.stage("swap_paste"):
                     for r, face in zip(active, faces):
-                        r.swapped = back(r.frame, face, r.sm, self.size > 128)
+                        r.swapped = back(
+                            r.frame, face, r.sm, self.size > 128, self.stats
+                        )
                 del faces
             else:
                 for r in active:
@@ -165,10 +180,15 @@ class BatchEngine:
                         r.swapped = self.model.get(r.frame.copy(), r, self.identity)
         if self.cfg.get("restore", "Off") != "Off":
             with self.stats.stage("restore"):
-                for r in active:
-                    r.swapped = self.restore(
-                        r.swapped, r.kps, self.cfg.get("visibility", 0.4)
-                    )
+                restored = self.restore.many(
+                    [r.swapped for r in active],
+                    [r.kps for r in active],
+                    self.cfg.get("visibility", 0.4),
+                    self.runner,
+                    self.stats,
+                )
+                for r, image in zip(active, restored):
+                    r.swapped = image
         originals = [r.original for r in active]
 
         def parse(items):

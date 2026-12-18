@@ -1,4 +1,4 @@
-# RV Studio 1.6.1 for ComfyUI
+# RV Studio 1.6.2 for ComfyUI
 
 Five ComfyUI nodes for ReActor video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
@@ -97,13 +97,21 @@ To inspect the first processed frame separately, connect `first_mask` to **Conve
 
 The example selects **True Batch** and **Batch Size 4**. Existing 1.5 workflows default to Legacy. Start with a short clip and compare the two modes on the same scene. Keep **Smart dual parsing** off for the closest match to full lip protection.
 
-- A preparation thread decodes, tracks, detects and aligns faces. A second thread runs inference while the consumer finishes earlier frames and feeds the encoder in order. Detection and optional restoration still process individual faces. Repeat timestamps reuse the result. The queue limits the number of large decoded frames in memory.
+- A preparation thread decodes, tracks, detects and aligns faces. A second thread runs inference while the consumer finishes earlier frames and feeds the encoder in order. Detection processes individual faces. Single-input restoration models with a dynamic batch axis can process two faces after validation. Fixed and multi-input restoration models process one face per call. Repeat timestamps reuse the result. The queue limits the number of large decoded frames in memory.
 - Each face contributes 1, 4, 9 or 16 tiles at Pixel Boost 128, 256, 384 or 512. The swap stage shares the normalized source identity across tiles and frames. Model batch sizes are upper bounds. For example, eight frames at 384 create 72 tiles, which may run as 32 + 32 + 8.
 - For a fixed single-image INSwapper graph, RV Studio attempts a private dynamic ONNX session in memory using the ONNX package from ReActor. Original files are unchanged. Two different inputs are checked against individual predictions. If conversion or validation fails, look for **original batch 1** in the console. Compatible downstream models still batch. The dynamic session may require additional host and GPU memory.
 - BiSeNet requests just its primary output. CUDA I/O binding can keep the swap and segmentation outputs on the GPU for reduction. Pinned host buffers and an upload stream are reused. Explicit synchronization protects ONNX and host reads. Unsupported bindings fall back to regular ONNX calls. Minor pixel differences are possible from rounding and GPU precision.
 - LivePortrait reuses one model set across jobs and downsamples to 256 px before returning byte images. CUDA autocast is automatic. Optional `RV_COMPILE=1` enables experimental PyTorch compilation for the generator and warper on compatible CUDA systems. Leave this unset on systems without a working compiler.
 - Memory heuristics cap individual stages. Recoverable allocation failures retry smaller groups before any temporal changes are committed. A single item can still exceed available memory. Reduce Batch Size or switch to Legacy if necessary.
 - **Smart dual parsing** in True Batch skips some secondary lip checks based on mouth opening, visibility and image differences, with periodic checks. This optional shortcut can miss displaced lips. Keep full parsing for challenging occlusions.
+
+### Checking batch execution in 1.6.2
+
+Check `batch_histogram.swap` for the number of tiles per successful call. A `frame_group` of four can still produce four calls of one tile each. The first swap check uses a face crop and its rotation when distinguishable, otherwise two synthetic probes. No probe images are logged. Each output must be finite and match its reference shape. Per sample, absolute error in 8-bit levels must stay within 0.15 on average, 1 at the 99th percentile and 2 at the maximum. Failure returns to single calls.
+
+- `features.swap_validation` reports the result. `swap_error_8bit` records the worst sample for each metric when measured. Successful cached checks need no new probe.
+- `restore_faces` and `restore_skips` track work after adaptive filtering. Timings separate preparation, inference, paste, color, texture and final blending.
+- Large x128 masks use frequency-domain Gaussian filtering. Minor rounding differences are possible. Re-run the hardware benchmark to update the tuning profile.
 
 ### Hardware benchmark
 

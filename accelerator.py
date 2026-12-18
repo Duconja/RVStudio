@@ -46,6 +46,7 @@ class Batches:
             "parse": min(size, 8, max(1, budget // 480) if cuda else 4),
             "xseg": min(size, 8, max(1, budget // 280) if cuda else 4),
             "mesh": min(2 * size, 16),
+            "restore": min(size, 2, max(1, free // 1800) if cuda else 2),
             "portrait": min(
                 size,
                 min(4, max(1, int(cfg.get("lp_limit", 2)))),
@@ -72,6 +73,10 @@ class Batches:
                 if not oom(exc) and name == "portrait":
                     raise
                 self.limits[name] = max(1, len(part) // 2) if oom(exc) else 1
+                if hasattr(self.stats, "flags"):
+                    self.stats.flags[name + "_last_retry"] = str(exc)[:180]
+                    if name == "restore" and not oom(exc):
+                        self.stats.flags["restore_validation"] = "failed"
                 self.stats.counts[name + "_retries"] += 1
                 if oom(exc):
                     self.stats.counts["oom_retries"] += 1
@@ -199,7 +204,7 @@ def dynamic_session(path, stamp, providers, device_id):
                 and len(shape) == 4
                 and shape[0] == 1
                 and tuple(shape[2:]) == (1, 1)
-                and shape[1] > 1
+                and (shape[1] > 1 or shape[1] == -1)
             ):
                 name = "rv_shape_" + str(len(g.initializer))
                 g.initializer.append(
@@ -219,6 +224,30 @@ def dynamic_session(path, stamp, providers, device_id):
 
 _validated = weakref.WeakKeyDictionary()
 _validation_lock = Lock()
+
+
+def verify_pixels(actual, ref, scale, flags, key):
+    """Compare each sample independently, before quantization or clipping."""
+    flags[key + "_shapes"] = [list(ref.shape), list(actual.shape)]
+    if actual.shape != ref.shape or not (
+        np.isfinite(actual).all() and np.isfinite(ref).all()
+    ):
+        raise ValueError(key + " shape mismatch or nonfinite output")
+    errors = (
+        np.abs(actual.astype(np.float32) - ref.astype(np.float32)).reshape(len(ref), -1)
+        * scale
+    )
+    mean = float(errors.mean(axis=1).max())
+    p99 = float(np.percentile(errors, 99, axis=1).max())
+    peak = float(errors.max())
+    flags[key + "_error_8bit"] = dict(
+        mean=round(mean, 5), p99=round(p99, 5), peak=round(peak, 5)
+    )
+    # A single outlier could reject an otherwise subpixel-equivalent CUDA batch.
+    if mean > 0.15 or p99 > 1 or peak > 2:
+        raise ValueError(
+            f"{key} verification failed (8-bit mean={mean:.4f}, p99={p99:.4f}, max={peak:.4f})"
+        )
 
 
 class Swapper:
@@ -263,7 +292,9 @@ class Swapper:
             self.validated = _validated.get(self.session) == self.signature
         if hasattr(runner.stats, "flags"):
             runner.stats.flags["swap_validation"] = (
-                "cached" if self.validated else "not run"
+                "cached"
+                if self.validated
+                else ("failed" if "swap_fallback" in runner.stats.flags else "not run")
             )
             runner.stats.flags["swap_cuda_binding"] = bool(self.device)
 
@@ -275,6 +306,9 @@ class Swapper:
         self.runner.limits["swap"] = 1
         if hasattr(self.runner.stats, "flags"):
             self.runner.stats.flags["swap_fallback"] = str(reason)[:150]
+            self.runner.stats.flags.update(
+                swap_validation="failed", swap_cuda_binding=False
+            )
         self.device = None
 
     def raw(self, session, blob):
@@ -282,22 +316,31 @@ class Swapper:
             [self.output], dict(zip(self.names, (blob, self.vectors[: len(blob)])))
         )[0]
 
-    def validate(self):
+    def validate(self, faces=None):
         # Distinct inputs catch accidental broadcasting of the first face.
         probes = np.random.default_rng(16).random((2, 3, 128, 128), dtype=np.float32)
+        flags = getattr(self.runner.stats, "flags", {})
+        flags["swap_probe"] = "synthetic"
+        if faces:
+            # Avoid out-of-distribution noise for normal inference. A rotated
+            # copy keeps the samples distinct even for adjacent identical frames.
+            crop = faces[0]
+            pair = cv2.dnn.blobFromImages(
+                [crop, cv2.rotate(crop, cv2.ROTATE_180)],
+                1 / 255,
+                (128, 128),
+                swapRB=True,
+            )
+            if np.mean(np.abs(pair[0] - pair[1])) > 0.03:
+                probes = pair
+                flags["swap_probe"] = "crop and rotation"
         ref = np.concatenate([self.raw(self.original, p[None]) for p in probes])
         actual = self.raw(self.session, probes)
-        if (
-            actual.shape != ref.shape
-            or not np.isfinite(actual).all()
-            or not np.allclose(actual, ref, rtol=0.002, atol=0.003)
-        ):
-            raise ValueError("Batch verification failed")
+        verify_pixels(actual, ref, 255, flags, "swap")
         self.validated = True
         with _validation_lock:
             _validated[self.session] = self.signature
-        if hasattr(self.runner.stats, "flags"):
-            self.runner.stats.flags["swap_validation"] = "passed"
+        flags["swap_validation"] = "passed"
         print("[RV] Verified INSwapper batch against two single calls")
 
     def predict(self, faces):
@@ -305,7 +348,7 @@ class Swapper:
         if (n > 1 or self.session is not self.original) and not self.validated:
             try:
                 with self.runner.stats.stage("swap_validate"):
-                    self.validate()
+                    self.validate(faces)
             except Exception as e:
                 self.fallback(e)
                 if n > 1:

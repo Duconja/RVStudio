@@ -1,6 +1,7 @@
 """ReActor INSwapper and optional CelebAMask-HQ compositing."""
 
 import os
+from contextlib import nullcontext
 from .quality import Restore, boost, finish
 from .performance import Cache, Track, Stats
 import sys
@@ -117,12 +118,12 @@ def blend(
             with stats.stage("temporal"):
                 a = history.apply(original, face.kps, alpha, cap)
         a = np.minimum(a, cap) * float(cfg.get("opacity", 1))
-        return paste(frame, swapped, matrix, delta, a, visible, cfg)
+        return paste(frame, swapped, matrix, delta, a, visible, cfg, stats)
 
     return finalize if history is not None else finalize()
 
 
-def paste(frame, swapped, matrix, delta, alpha, visible, cfg):
+def paste(frame, swapped, matrix, delta, alpha, visible, cfg, stats=None):
     inv = cv2.invertAffineTransform(matrix)
     corners = cv2.transform(np.float32([[[0, 0], [256, 0], [256, 256], [0, 256]]]), inv)
     x, y, w, h = cv2.boundingRect(corners)
@@ -132,17 +133,21 @@ def paste(frame, swapped, matrix, delta, alpha, visible, cfg):
         return frame, False, None
     inv[:, 2] -= (left, top)
     size = (right - left, bottom - top)
-    a = cv2.warpAffine(alpha, inv, size).clip(0, 1)
-    roi = np.s_[top:bottom, left:right]
-    result = swapped[roi].astype(np.float32)
-    if delta is not None:
-        result += cv2.warpAffine(delta, inv, size)
-    result = finish(frame[roi], result, a, cfg)
-    frame[roi] = (
-        np.clip(frame[roi] + (result - frame[roi]) * a[..., None], 0, 255)
-        .round()
-        .astype(np.uint8)
-    )
+    with stats.stage("final_warp") if stats else nullcontext():
+        a = cv2.warpAffine(alpha, inv, size).clip(0, 1)
+        roi = np.s_[top:bottom, left:right]
+        result = swapped[roi].astype(np.float32)
+        if delta is not None:
+            result += cv2.warpAffine(delta, inv, size)
+    result = finish(frame[roi], result, a, cfg, stats)
+    with stats.stage("final_blend") if stats else nullcontext():
+        original = frame[roi]
+        cv2.subtract(result, original, dst=result, dtype=cv2.CV_32F)
+        cv2.multiply(result, cv2.merge((a, a, a)), dst=result)
+        cv2.add(result, original, dst=result, dtype=cv2.CV_32F)
+        np.clip(result, 0, 255, out=result)
+        np.rint(result, out=result)
+        original[:] = result
     return (
         frame,
         True,
@@ -268,6 +273,7 @@ def prepare(
     )
     if masks.xseg:
         stats.providers["xseg"] = masks.xseg.model.get_providers()
+    stats.flags["restore_model"] = restore.model_name
     if restore.net:
         stats.providers["restore"] = restore.net.model.get_providers()
     if isinstance(method, Balanced):
@@ -366,7 +372,7 @@ def prepare(
                 result = run()
         if cfg.get("restore", "Off") != "Off":
             with stats.stage("restore"):
-                result = restore(result, kps, cfg.get("visibility", 0.4))
+                result = restore(result, kps, cfg.get("visibility", 0.4), stats)
         with stats.stage("composite_inclusive"):
             return composite(
                 img,

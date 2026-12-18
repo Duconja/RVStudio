@@ -13,9 +13,9 @@ import numpy as np
 mod = ModuleType("rv_batch_tests")
 mod.__path__ = [str(Path(__file__).resolve().parents[1])]
 sys.modules[mod.__name__] = mod
-from rv_batch_tests.accelerator import Batches, Swapper
+from rv_batch_tests.accelerator import Batches, Swapper, verify_pixels
 from rv_batch_tests.groups import grouped
-from rv_batch_tests.quality import boost
+from rv_batch_tests.quality import boost, Restore
 
 
 class FakeSession:
@@ -55,6 +55,52 @@ class TestGroups(unittest.TestCase):
         )
         self.identity = SimpleNamespace(normed_embedding=np.ones(4))
         self.path = Path("unused")
+
+    def test_validation_budget(self):
+        ref = np.zeros((2, 3, 128, 128), np.float32)
+        pred = ref.copy()
+        pred[0, 0, 0, 0] = 1.5 / 255
+        flags = {}
+        verify_pixels(pred, ref, 255, flags, "swap")
+        self.assertEqual(flags["swap_error_8bit"]["peak"], 1.5)
+        for val in (np.nan, np.inf, 3 / 255):
+            pred[0, 0, 0, 0] = val
+            with self.assertRaises(ValueError):
+                verify_pixels(pred, ref, 255, flags, "swap")
+        pred[0] = 0.2 / 255
+        with self.assertRaises(ValueError):
+            verify_pixels(pred, ref, 255, flags, "swap")
+
+    def test_restore(self):
+        self.stats.flags = {}
+        inp = SimpleNamespace(name="image", shape=[None, 3, 128, 128])
+        model = SimpleNamespace(
+            get_inputs=lambda: [inp], run=lambda names, args: [-args["image"]]
+        )
+        restore = Restore(self.path, "Off")
+        restore.net = SimpleNamespace(model=model, inp=inp, outputs=["out"])
+        frames = [np.full((360, 420, 3), i, np.uint8) for i in (32, 128, 192)]
+        points = [
+            np.float32([[148, 130], [216, 130], [182, 170], [153, 201], [207, 201]])
+        ] * 3
+        ref = [restore(f, k, 0.5) for f, k in zip(frames, points)]
+        for static, broken in [(False, False), (True, False), (False, True)]:
+            restore.verified = False
+            inp.shape[0] = 1 if static else None
+            if broken:
+                model.run = lambda names, args: [
+                    -np.repeat(args["image"][:1], len(args["image"]), axis=0)
+                ]
+            runner = Batches(dict(batch_size=4), self.stats)
+            out = restore.many(
+                [f.copy() for f in frames], points, 0.5, runner, self.stats
+            )
+            np.testing.assert_array_equal(out, ref)
+            self.assertEqual(runner.limits["restore"], 1 if static or broken else 2)
+            self.assertEqual(
+                self.stats.flags["restore_validation"],
+                "failed" if broken else "single only" if static else "passed",
+            )
 
     def test_cached_validation(self):
         runner = Batches(dict(batch_size=4), self.stats)
@@ -115,9 +161,12 @@ class TestGroups(unittest.TestCase):
 
         self.assertEqual(runner.map("parse", list(range(9)), limited), list(range(9)))
         self.assertLessEqual(runner.limits["parse"], 2)
+        self.stats.flags = {}
         self.model.session = FakeSession(True)
         swap = Swapper(self.model, self.identity, self.path, runner)
         result = swap.swap([np.full((128, 128, 3), n, np.uint8) for n in (0, 255)], 1)
+        self.assertEqual(self.stats.flags["swap_validation"], "failed")
+        self.assertFalse(self.stats.flags["swap_cuda_binding"])
         self.assertEqual(runner.limits["swap"], 1)
         self.assertEqual(list(result[:, 0, 0, 0]), [255, 0])
 
