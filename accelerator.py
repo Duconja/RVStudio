@@ -174,7 +174,7 @@ def bound(session, inputs, output, shape):
 
 
 @lru_cache(maxsize=1)
-def dynamic_session(path, stamp, providers, device_id):
+def dynamic_session(path, stamp, providers, device_id, fixed=0):
     """Change only batch axes and per-sample reshape constants in a private copy."""
     import onnx
     import onnxruntime as ort
@@ -187,7 +187,11 @@ def dynamic_session(path, stamp, providers, device_id):
     for item in [*g.input, *g.output]:
         if item.name in {i.name for i in g.initializer}:
             continue
-        item.type.tensor_type.shape.dim[0].dim_param = "rv_batch"
+        axis = item.type.tensor_type.shape.dim[0]
+        if fixed:
+            axis.dim_value = fixed
+        else:
+            axis.dim_param = "rv_batch"
     del g.value_info[:]
     constants = {i.name: i for i in g.initializer}
     for node in g.node:
@@ -208,7 +212,9 @@ def dynamic_session(path, stamp, providers, device_id):
             ):
                 name = "rv_shape_" + str(len(g.initializer))
                 g.initializer.append(
-                    numpy_helper.from_array(np.array([0, *shape[1:]], np.int64), name)
+                    numpy_helper.from_array(
+                        np.array([fixed, *shape[1:]], np.int64), name
+                    )
                 )
                 node.input[1] = name
     opts = ort.SessionOptions()

@@ -113,6 +113,19 @@ Check `batch_histogram.swap` for the number of tiles per successful call. A `fra
 - `restore_faces` and `restore_skips` track work after adaptive filtering. Timings separate preparation, inference, paste, color, texture and final blending.
 - Large x128 masks use frequency-domain Gaussian filtering. Minor rounding differences are possible. Re-run the hardware benchmark to update the tuning profile.
 
+### Optional offline INSwapper test
+
+Close ComfyUI to free memory. On Windows, run **test_inswapper.bat** from this folder. It looks for the ComfyUI venv, then Portable Python, then Python on PATH. You can also drag a local ONNX file onto the BAT or use the ComfyUI Python environment directly.
+
+```sh
+python inswapper_probe.py
+python inswapper_probe.py "path/to/inswapper_128.onnx" --max-batch 4
+```
+
+The test uses the same ONNX packages as True Batch. It compares original single calls with temporary dynamic and fixed ONNX sessions for batches 2, 4, 8 and 16. On CPU, start with `--max-batch 2`. Each candidate must pass the pixel check before timing. Results in `inswapper_report.json` include SHA-256, graph structure, numerical errors, median milliseconds per tile over three runs and available device memory samples. The report is replaced on each run. Check any runtime error text for local paths before sharing.
+
+The test uses synthetic data and ordinary ONNX Runtime calls with host transfers. It excludes image compositing, masks and restoration. Noise probes may be more sensitive than the normal face-based check. It never uploads data, changes the original model, saves extra weights or changes the workflow. Use the in-node benchmark for end-to-end decisions.
+
 ### Hardware benchmark
 
 Pause on a visible face and open **Performance → Run Hardware Benchmark**. Keep Load → Swap → Preview & Save connected. The test uses up to 16 decoded frames and submits a temporary preview without saving a PNG or exporting a video. It may take several minutes on CPU. Each candidate runs twice after warm-up with analysis caching disabled. The ranking uses median processing time and excludes setup, initial decoding and encoding. The winner then renders a temporary clip at source FPS to measure the complete pipeline including encoding. This clip is discarded.

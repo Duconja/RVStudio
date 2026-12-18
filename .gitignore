@@ -12,3 +12,4 @@ venv/
 *.sqlite*
 *.part
 .env
+inswapper_report.json
