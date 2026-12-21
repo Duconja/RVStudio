@@ -8,13 +8,14 @@ from uuid import uuid4
 
 import folder_paths
 from .gallery import resolve
+from .batch_console import report as batch_report
 from .pipeline import render,get_frame
 from .library import roots
 from server import PromptServer
 
 WEB_DIRECTORY = "./web130"
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
-print("[RV Studio 1.8.0] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
+print("[RV Studio 1.8.1] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
 
 
 class Load:
@@ -115,8 +116,9 @@ class Swap:
             if unique_id is not None:
                 PromptServer.instance.send_sync("rv13.progress",{"node":str(unique_id),"done":done,"total":total,
                     "fps":round(speed,2),"eta":round((total-done)/speed,1)},getattr(PromptServer.instance,"client_id",None))
-        first,path,mask=render(video,folder_paths.get_temp_directory(),start_seconds,duration_seconds,
-            fps,parallel_frames,lambda:make(cfg,stats),throw_exception_if_processing_interrupted,ProgressBar,cfg,stats,notify)
+        with batch_report(cfg):
+            first,path,mask=render(video,folder_paths.get_temp_directory(),start_seconds,duration_seconds,
+                fps,parallel_frames,lambda:make(cfg,stats),throw_exception_if_processing_interrupted,ProgressBar,cfg,stats,notify)
         source_key=None
         for label,root in roots().items():
             try:source_key=label+"/"+video.resolve().relative_to(root.resolve()).as_posix()
@@ -166,25 +168,26 @@ class Save:
         else:meta={}
         if meta.get("preview"):
             return {"ui":{"rv_preview":[dict(meta,file=video.name)]},"result":()}
-        if auto_name and meta:
-            prefix=prefix[:32]+"_"+Path(meta.get("source") or "video").stem[:32]+"_"+meta["reference"][:32]
-        prefix = re.sub(r'[^\w. -]', '_', prefix).strip(" .")[:100] or "ReActor"
-        name = f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}_{uuid4().hex[:8]}{video.suffix}"
-        dest = Path(folder_paths.get_output_directory())/name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        pending = dest.with_suffix(".part")
-        started=time.perf_counter()
-        try:
-            shutil.copyfile(video, pending)
-            pending.replace(dest)
-        finally:
-            pending.unlink(missing_ok=True)
-        meta=dict(meta,stats=dict(meta.get("stats") or {},output_copy_ms=round((time.perf_counter()-started)*1000,2)))
-        if save_json:
-            from .library import atomic
-            atomic(dest.with_suffix(".json"),json.dumps(dict(meta,output=name),ensure_ascii=False,indent=2).encode())
-        print("[RV] Saved", dest)
-        return {"ui":{"rv_saved":[name],"rv_meta":[meta]}, "result":()}
+        with batch_report(meta,saving=True):
+            if auto_name and meta:
+                prefix=prefix[:32]+"_"+Path(meta.get("source") or "video").stem[:32]+"_"+meta["reference"][:32]
+            prefix = re.sub(r'[^\w. -]', '_', prefix).strip(" .")[:100] or "ReActor"
+            name = f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}_{uuid4().hex[:8]}{video.suffix}"
+            dest = Path(folder_paths.get_output_directory())/name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            pending = dest.with_suffix(".part")
+            started=time.perf_counter()
+            try:
+                shutil.copyfile(video, pending)
+                pending.replace(dest)
+            finally:
+                pending.unlink(missing_ok=True)
+            meta=dict(meta,stats=dict(meta.get("stats") or {},output_copy_ms=round((time.perf_counter()-started)*1000,2)))
+            if save_json:
+                from .library import atomic
+                atomic(dest.with_suffix(".json"),json.dumps(dict(meta,output=name),ensure_ascii=False,indent=2).encode())
+            print("[RV] Saved", dest)
+            return {"ui":{"rv_saved":[name],"rv_meta":[meta]}, "result":()}
 
 
 class Viewer:

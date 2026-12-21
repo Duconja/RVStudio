@@ -15,6 +15,7 @@ import av
 import numpy as np
 from tqdm import tqdm
 from .paths import find_ffmpeg
+from .batch_console import frame_title
 
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -356,7 +357,7 @@ def render(
             with (
                 closing(results),
                 ExitStack() as stack,
-                tqdm(total=count, unit="frame", desc="RV FaceSwap") as log,
+                tqdm(total=count, unit="frame", desc=frame_title(cfg)) as log,
             ):
                 for i, (frame, found, region) in enumerate(results):
                     check()

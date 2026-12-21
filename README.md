@@ -1,4 +1,4 @@
-# RV Studio 1.8.0 for ComfyUI
+# RV Studio 1.8.1 for ComfyUI
 
 Five ComfyUI nodes for ReActor video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
@@ -215,7 +215,8 @@ The second node has a separate stability preset. It leaves expression mode, Pixe
 - The analysis cache stores original detections and masks separately from corrected lip masks keyed by the processed crop. Its keys include frame or crop content and analysis settings. The SQLite database is limited to about 2 GiB. Thumbnails and metadata are stored separately under `ComfyUI/user/rvstudio_cache` or `RV_CACHE_DIR`. These files can contain sensitive imagery and facial data. Close ComfyUI before removing the cache directory. Disabling analysis caching leaves existing data on disk.
 - Optional optical flow tracking predicts positions for up to four frames between detections. It is off by default. **Limit by Free VRAM** uses a heuristic. If memory runs low, reduce parallel frames to 1 or start ComfyUI with `RV_MASK_CPU=1`. Legacy serializes LivePortrait generation. True Batch groups expression transfers subject to memory limits.
 - **NVIDIA Video Decode** enables PyAV CUDA decoding. If opening the stream fails, the node retries on CPU. Disable it if your driver fails during playback.
-- Use **Ctrl** or **Shift** while clicking server thumbnails, then click **Queue selected**. Each video runs as a separate ComfyUI job. All selected videos share the time range. Face locking is cleared for multi-video jobs.
+- In **Load Video**, use **Ctrl + click** to pick clips on the server or in **Local folder**. Use **Shift + click** to extend a selection. Click **Queue selected** once. Local selections are copied to the ComfyUI server under `input/RVImports` before queueing. Unselected clips stay local unless opened individually. The original files are unchanged. Each video runs as a separate ComfyUI job. All selected videos share the time range. Face locking is cleared for multi-video jobs.
+- In the ComfyUI terminal, **Batch Progress** shows jobs in the current run, excluding previously completed jobs skipped during queueing. At each render and save, the list shows up to ten nearby jobs. The progress bar for the current video shows the job number, filename, frames and time remaining. A job counts as completed after saving. Failed renders and saves count toward overall progress and have a separate failure count. Jobs cancelled outside these nodes may still appear as waiting.
 - For multiple identities, open **Batch** in FaceSwap and choose images from the root of `input`. Use the standard Load Image node with the FACE_MODEL socket disconnected. **Queue references** processes the current video. **Queue selected** combines selected videos and references.
 - To resume a batch, repeat the selection. On localhost or HTTPS, the browser remembers completed jobs and checks that saved files still exist. A partially rendered video starts over. Use **Reset completed list** after replacing a reference under the same name or to repeat a batch. It leaves saved files intact.
 

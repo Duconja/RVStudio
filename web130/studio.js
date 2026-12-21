@@ -130,6 +130,14 @@ const css=el("style",`
 `);
 document.head.append(css);
 
+async function importClip(file,signal){
+    const response=await api.fetchApi("/rvstudio/import?"+new URLSearchParams({name:file.name}),{
+        method:"POST",body:file,headers:{"X-RV-Import":"1"},signal
+    });
+    if(!response.ok)throw Error(file.name+" · HTTP "+response.status);
+    return response.json();
+}
+
 function toolsForLoad(node,ui){
     const {box,header,dirs,grid,player,folder,selected,status,change}=ui;
     box.classList.add("rv13");
@@ -147,6 +155,7 @@ function toolsForLoad(node,ui){
     size.oninput();
     css.textContent+=" .rv13 main button img{height:var(--thumbH,16cqw)}";
     let picked=new Set(),lastIndex=-1,metadata={},lock=false,server=true,stamp="",loading=false;
+    const localFiles=new Map();
     node.rv13={player,picked,info:()=>metadata};
     function reorder(){
         const cards=Array.from(grid.children);
@@ -177,8 +186,20 @@ function toolsForLoad(node,ui){
     const thumbTools=row(search,sort,size), batch=button("Queue selected",async()=>{
         try{
             if(!swap())throw Error("Connect RV FaceSwap first.");
-            if(!picked.size)throw Error("Ctrl / Shift + click to select server videos.");
-            await swap().rvRun("batch",[...picked]);
+            if(!picked.size)throw Error("Ctrl / Shift + click to select videos.");
+            const target=swap(), keys=[...picked], labels=[];
+            if(!server){
+                // Snapshot File objects before importing so folder changes cannot redirect a job.
+                const files=keys.map(k=>localFiles.get(k));
+                for(const [i,file] of files.entries()){
+                    status.textContent="Importing "+(i+1)+"/"+files.length+" · "+file.name;
+                    const data=await importClip(file);
+                    keys[i]=data.folder+"/"+data.selected;
+                    labels.push(file.name);
+                }
+                status.textContent="Imported "+files.length+" local videos";
+            }
+            await target.rvRun("batch",keys,labels);
         }catch(e){status.textContent=e.message;}
     });
     const clear=button("Clear",()=>{picked.clear();mark();});
@@ -273,7 +294,8 @@ function toolsForLoad(node,ui){
     }
     let hover,delay;
     function leave(){clearTimeout(delay);if(hover){hover.pause();hover.removeAttribute("src");hover.load();hover.remove();hover=null;}}
-    function decorate(card,f,blob){
+    function decorate(card,f,blob,file){
+        if(file)localFiles.set(f.key,file);
         card.dataset.key=f.key;card.dataset.size=f.size;card.dataset.mtime=f.mtime;
         const badge=el("small","…");card.append(badge);
         let meta;
@@ -293,7 +315,7 @@ function toolsForLoad(node,ui){
         card.onmouseleave=leave;
         card.addEventListener("click",e=>{
             leave();
-            if(!blob&&(e.ctrlKey||e.metaKey||e.shiftKey)){
+            if(e.ctrlKey||e.metaKey||e.shiftKey){
                 e.stopImmediatePropagation();e.preventDefault();
                 const list=Array.from(grid.children).filter(b=>!b.hidden),i=list.indexOf(card);
                 if(e.shiftKey&&lastIndex>=0){
@@ -338,7 +360,10 @@ function toolsForLoad(node,ui){
     },7500);
     const removed=node.onRemoved;
     node.onRemoved=function(...args){clearInterval(timer);leave();return removed?.apply(this,args);};
-    return {fill,decorate,current,local(){server=false;loading=false;},loading(){loading=true;}};
+    function resetLocal(){
+        localFiles.clear();picked.clear();lastIndex=-1;mark();
+    }
+    return {fill,decorate,current,local(){resetLocal();server=false;loading=false;},loading(){if(!server)resetLocal();loading=true;}};
 }
 
 function mountSwap(node){
@@ -556,7 +581,7 @@ function mountSwap(node){
     api.addEventListener("rv13.progress",report);
     const removed=node.onRemoved;
     node.onRemoved=function(...args){api.removeEventListener("rv16.benchmark",tune);api.removeEventListener("rv13.progress",report);return removed?.apply(this,args);};
-    node.rvRun=async(kind,keys=[])=>{
+    node.rvRun=async(kind,keys=[],labels=[])=>{
         try{
             const load=upstream(node),save=children(node,"RVSave")[0];
             if(!load)throw Error("Connect Load Video to FaceSwap.");
@@ -588,48 +613,63 @@ function mountSwap(node){
             if(!keys.length)keys=[null];
             if(!selectedRefs.length)selectedRefs.push(null);
             let count=0,skipped=0;
-            for(const key of keys)for(const ref of selectedRefs){
-                const output=JSON.parse(JSON.stringify(sub));
-                const args=output[node.id].inputs,settings={...cfg(node)};
-                if(key){
-                    const sep=key.lastIndexOf("/");
-                    Object.assign(output[load.id].inputs,{folder:key.slice(0,sep),selected:key.slice(sep+1)});
-                    delete settings.lock;
-                }
-                if(!output[load.id].inputs.selected)throw Error("Select a video first.");
-                if(ref)output[src.id].inputs.image=ref;
-                if(kind!=="batch"){
-                    const v=load.rv13.player;
-                    if(!v.readyState)throw Error("Wait for the video to load.");
-                    v.pause();
-                    const duration=Math.min(3,Math.max(1,Number(clip.value)||2));
-                    const rate=load.rv13.info().fps||30;
-                    args.start_seconds=Math.max(0,Math.min(v.currentTime, v.duration-1/rate)-(kind==="frame"?0:duration/2));
-                    args.duration_seconds=kind==="frame"?1/rate:duration;
-                    if(kind==="benchmark"){
-                        args.start_seconds=Math.max(0,Math.min(v.currentTime,v.duration-16/rate));
-                        args.duration_seconds=1/rate;
-                        settings.benchmark=true;
+            // Assign positions after filtering completed jobs. Keep run IDs out of resume hashes.
+            const jobs=[],snapshot=cfg(node);
+            let preparationError;
+            try{
+                for(const [videoIndex,key] of keys.entries())for(const ref of selectedRefs){
+                    const output=JSON.parse(JSON.stringify(sub));
+                    const args=output[node.id].inputs,settings={...snapshot};
+                    if(key){
+                        const sep=key.lastIndexOf("/");
+                        Object.assign(output[load.id].inputs,{folder:key.slice(0,sep),selected:key.slice(sep+1)});
+                        delete settings.lock;
                     }
-                    settings.preview=kind==="benchmark"?"frame":kind;
-                    settings.nonce=Date.now();
-                }else{
-                    args.options=JSON.stringify(settings);
-                    const chosen=output[load.id].inputs;
-                    const meta=await request("info",chosen.folder+"/"+chosen.selected);
-                    const data=new TextEncoder().encode(JSON.stringify([output,meta.version]));
-                    if(crypto.subtle){
-                        const id=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data))).join("-");
-                        const done=localStorage.getItem("rv13.done."+id);
-                        if(done&&await api.fetchApi("/rvstudio13/info?"+new URLSearchParams({key:"output/"+done})).then(r=>r.ok)){skipped++;continue;}
-                        settings.batch=id;
+                    if(!output[load.id].inputs.selected)throw Error("Select a video first.");
+                    if(ref)output[src.id].inputs.image=ref;
+                    if(kind!=="batch"){
+                        const v=load.rv13.player;
+                        if(!v.readyState)throw Error("Wait for the video to load.");
+                        v.pause();
+                        const duration=Math.min(3,Math.max(1,Number(clip.value)||2));
+                        const rate=load.rv13.info().fps||30;
+                        args.start_seconds=Math.max(0,Math.min(v.currentTime, v.duration-1/rate)-(kind==="frame"?0:duration/2));
+                        args.duration_seconds=kind==="frame"?1/rate:duration;
+                        if(kind==="benchmark"){
+                            args.start_seconds=Math.max(0,Math.min(v.currentTime,v.duration-16/rate));
+                            args.duration_seconds=1/rate;
+                            settings.benchmark=true;
+                        }
+                        settings.preview=kind==="benchmark"?"frame":kind;
+                        settings.nonce=Date.now();
+                    }else{
+                        args.options=JSON.stringify(settings);
+                        const chosen=output[load.id].inputs;
+                        const meta=await request("info",chosen.folder+"/"+chosen.selected);
+                        const data=new TextEncoder().encode(JSON.stringify([output,meta.version]));
+                        if(crypto.subtle){
+                            const id=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data))).join("-");
+                            const done=localStorage.getItem("rv13.done."+id);
+                            if(done&&await api.fetchApi("/rvstudio13/info?"+new URLSearchParams({key:"output/"+done})).then(r=>r.ok)){skipped++;continue;}
+                            settings.batch=id;
+                        }
                     }
+                    const label=labels[videoIndex]||output[load.id].inputs.selected;
+                    jobs.push({output,settings,name:ref?label+" / "+ref:label});
                 }
-                args.options=JSON.stringify(settings);
+            }catch(error){preparationError=error;}
+            const run=Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+            for(const {output,settings,name} of jobs){
+                if(kind==="batch"){
+                    settings.batch_run={run,index:count,total:jobs.length,name};
+                    if(!count)settings.batch_run.names=jobs.map(job=>job.name);
+                }
+                output[node.id].inputs.options=JSON.stringify(settings);
                 await api.queuePrompt(0,{workflow:p.workflow,output});
                 count++;
                 status.textContent="Queued "+count+" · skipped "+skipped;
             }
+            if(preparationError)throw preparationError;
             if(!count)status.textContent="Already complete · "+skipped;
         }catch(e){status.title=status.textContent=e.message;console.error("[RV]",e);}
     };
@@ -850,7 +890,7 @@ function mount(node,type) {
     picker.hidden=true;
     up.title="Parent folder / input / output";
     refresh.title="Refresh server folder";
-    local.title=pictures?"View local images in your browser":viewer?"Play local videos in your browser":"Only the selected clip is copied to input/RVImports";
+    local.title=pictures?"View local images in your browser":viewer?"Play local videos in your browser":"Click to import one clip or Ctrl / Shift + click and Queue selected to import a batch to input/RVImports";
     local.onclick=()=>{picker.value="";picker.click();};
     header.append(up,dirs,refresh,local,picker);
     box.append(header,grid,status,player);
@@ -935,13 +975,13 @@ function mount(node,type) {
         dirs.replaceChildren(new Option("Local · "+(files[0]?.webkitRelativePath.split("/")[0]||"folder"),""));
         up.disabled=false;
         if(selected)select("input","");
-        status.textContent=files.length+(pictures?" local images":viewer?" local videos":" local videos · click to import one clip");
+        status.textContent=files.length+(pictures?" local images":viewer?" local videos":" local videos · click to import or Ctrl / Shift + click for batch");
         const thumbs=[];
         for(const file of files){
             const blob=URL.createObjectURL(file);
             blobs.push(blob);
             const {card,img}=cardFor(file.name);
-            tools?.decorate(card,{key:file.name,mtime:file.lastModified,size:file.size},blob);
+            tools?.decorate(card,{key:file.webkitRelativePath||file.name,mtime:file.lastModified,size:file.size},blob,file);
             if(pictures)img.src=blob;else thumbs.push([blob,img]);
             card.onclick=async()=>{
                 highlight(card);
@@ -953,11 +993,7 @@ function mount(node,type) {
                 const ctl=pending=new AbortController();
                 status.textContent="Importing to input/RVImports…";
                 try{
-                    const r=await api.fetchApi("/rvstudio/import?"+new URLSearchParams({name:file.name}),{
-                        method:"POST",body:file,headers:{"X-RV-Import":"1"},signal:ctl.signal
-                    });
-                    if(!r.ok)throw Error("HTTP "+r.status);
-                    const data=await r.json();
+                    const data=await importClip(file,ctl.signal);
                     if(current!==revision || ctl.signal.aborted)return;
                     select(data.folder,data.selected);
                     tools?.current(data.folder+"/"+data.selected);
@@ -1028,7 +1064,7 @@ if(standalone){
         try{
             const panel=mount(node,type);
             if(panel)instances.set(node,panel);
-        }catch(error){console.error("[RV Studio 1.8.0]",type,error);}
+        }catch(error){console.error("[RV Studio 1.8.1]",type,error);}
     }
     app.registerExtension({
         name:"RVStudio.Studio130",
@@ -1037,5 +1073,5 @@ if(standalone){
         afterConfigureGraph(){for(const node of app.graph?._nodes||[])attach(node,true);},
         setup(){for(const node of app.graph?._nodes||[])attach(node);}
     });
-    console.info("[RV Studio 1.8.0] Gallery extension loaded");
+    console.info("[RV Studio 1.8.1] Gallery extension loaded");
 }

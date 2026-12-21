@@ -63,7 +63,7 @@ class Stats:
         cfg = cfg or {}
         self.sample()
         data = {
-            "version": "1.8.0",
+            "version": "1.8.1",
             "fps": round(count / max(0.00001, elapsed), 3),
             "elapsed": round(elapsed, 4),
             "frames": count,
