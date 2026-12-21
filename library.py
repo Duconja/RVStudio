@@ -156,7 +156,7 @@ async def library(request):
             )
         if op == "temp":
             if not re.fullmatch(
-                r"rv_[0-9a-f]{32}(?:_(?:mask|overlay|occ|frame|source))?\.(mp4|png)",
+                r"rv_[0-9a-f]{32}(?:_(?:mask|overlay|occ|frame|source|detection|confidence|landmarks|alignment))?\.(mp4|png)",
                 key,
             ):
                 raise web.HTTPNotFound()

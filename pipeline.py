@@ -332,6 +332,8 @@ def render(
                     img = pixels(f)
                 if kind == "frame":
                     save_png(output, "source", img)
+                    if hasattr(stats, "debug_template"):
+                        stats.debug_source = img.copy()
                 if stamp is None or f.pts is None:
                     return img
                 # PTS, source version and a small visual check. Never hash the entire BGR frame.
@@ -367,6 +369,17 @@ def render(
                             roi, alpha = region[:2]
                             preview[roi] = alpha
                         if kind == "frame":
+                            if hasattr(stats, "debug_source"):
+                                from .detection import draw_views
+
+                                for suffix, im in draw_views(
+                                    stats.debug_source,
+                                    stats,
+                                    stats.debug_template,
+                                    cfg.get("boost", 128),
+                                ):
+                                    save_png(output, suffix, im)
+                                del stats.debug_source
                             occ = np.zeros_like(preview)
                             if (
                                 region is not None
@@ -444,7 +457,17 @@ def render(
     except BaseException:
         output.unlink(missing_ok=True)
         if kind == "frame":
-            for suffix in ("frame", "source", "mask", "occ", "overlay"):
+            for suffix in (
+                "frame",
+                "source",
+                "mask",
+                "occ",
+                "overlay",
+                "detection",
+                "confidence",
+                "landmarks",
+                "alignment",
+            ):
                 output.with_name(output.stem + "_" + suffix + ".png").unlink(
                     missing_ok=True
                 )

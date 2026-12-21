@@ -14,7 +14,7 @@ from server import PromptServer
 
 WEB_DIRECTORY = "./web130"
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
-print("[RV Studio 1.6.2] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
+print("[RV Studio 1.7.0] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
 
 
 class Load:
@@ -51,15 +51,15 @@ class Swap:
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {
-            "video": ("RV_VIDEO",),
-            "start_seconds": ("FLOAT", {"default":0., "min":0., "max":86400., "step":.1}),
-            "duration_seconds": ("FLOAT", {"default":10., "min":0., "max":86400., "step":.1, "tooltip":"0 = to end"}),
-            "fps": ("FLOAT", {"default":0., "min":0., "max":240., "step":.001, "tooltip":"0 = source FPS"}),
+            "video": ("RV_VIDEO",{"tooltip":"Video selected in Load Video."}),
+            "start_seconds": ("FLOAT", {"default":0., "min":0., "max":86400., "step":.1,"tooltip":"Start time in seconds. Set it here or from the Load Video timeline."}),
+            "duration_seconds": ("FLOAT", {"default":10., "min":0., "max":86400., "step":.1, "tooltip":"Seconds to process. Use 0 for the rest of the video."}),
+            "fps": ("FLOAT", {"default":0., "min":0., "max":240., "step":.001, "tooltip":"Output frame rate. Use 0 to keep the source rate."}),
             "parallel_frames": ("INT", {"default":2, "min":1, "max":32, "tooltip":"Batch size in True Batch, workers in Legacy (up to 8)"}),
-            "expression_mode": (["Balanced","LivePortrait","Off"],),
-            "expression_strength": ("FLOAT", {"default":.8,"min":0.,"max":1.,"step":.05}),
-            "occlusion": (["Hybrid","BiSeNet"],)},
-            "optional": {"source_image": ("IMAGE",), "face_model": ("FACE_MODEL",),
+            "expression_mode": (["Balanced","LivePortrait","Off"],{"tooltip":"Balanced uses facial landmarks. LivePortrait transfers motion with a neural model and needs more VRAM. Off skips expression transfer."}),
+            "expression_strength": ("FLOAT", {"default":.8,"min":0.,"max":1.,"step":.05,"tooltip":"How closely to follow the original expression. Zero disables expression transfer."}),
+            "occlusion": (["Hybrid","BiSeNet"],{"tooltip":"Hybrid adds XSeg to protect objects in front of the face. BiSeNet uses semantic face parsing alone."})},
+            "optional": {"source_image": ("IMAGE",{"tooltip":"Reference image used to extract the source identity."}), "face_model": ("FACE_MODEL",{"tooltip":"ReActor identity. Takes precedence over the reference image."}),
                 "options":("STRING",{"default":"{}"})},
             "hidden":{"unique_id":"UNIQUE_ID","prompt":"PROMPT"}}
 
@@ -73,6 +73,9 @@ class Swap:
         from .library import options as parse
         from .performance import Stats
         cfg=parse(options)
+        from .detection import configure
+        configure(cfg)
+        cfg["lock_threshold"]=min(1,max(0,float(cfg.get("lock_threshold",.4))))
         for key in ("opacity","texture","color","mouth","eyes","visibility"):
             if key in cfg:cfg[key]=min(1,max(0,float(cfg[key])))
         cfg["feather"]=min(12,max(0,float(cfg.get("feather",0))))

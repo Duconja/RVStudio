@@ -104,6 +104,18 @@ const css=el("style",`
 .rv13 main button[data-picked] {box-shadow:inset 0 0 0 2px #f9be61}
 .rv13 details {background:#1f2931;padding:6px;border-radius:5px}
 .rv13 summary {cursor:pointer;color:#a3ded4}
+.rv13 .rv-scroll details{flex:none;padding:8px 10px}
+.rv13 .rv-scroll details[open]{box-shadow:inset 2px 0 #60dcbc}
+.rv13 .rv-scroll summary{font-weight:600}
+.rv13 .rv-scroll .rv-row{min-height:23px;gap:8px}
+.rv13 .rv-scroll .rv-row span{white-space:normal;line-height:1.2}
+.rv13 .rv-scroll .rv-row label:not(:empty){min-width:38px;text-align:right;color:#9be8da;font-variant-numeric:tabular-nums}
+.rv13 .rv-scroll .rv-row label:empty{display:none}
+.rv13 .rv-scroll select{max-width:51%}
+.rv13 .rv-scroll select[multiple]{max-width:100%}
+.rv13 .rv-scroll .rv-row input[type=checkbox]{min-width:16px;height:16px}
+.rv13 .rv-scroll .rv-row[title] span{cursor:help}
+.rv13 .rv-scroll summary::marker{color:#64bfae}
 .rv13 details .rv-row {margin-top:6px}
 .rv13 .rv-scroll{overflow:auto;display:flex;flex-direction:column;gap:5px;min-height:45px;flex:1}
 .rv13 .rv-stage {position:relative;flex:1;min-height:90px;background:#090c10;overflow:hidden}
@@ -365,8 +377,11 @@ function mountSwap(node){
         set(node,"expression_mode",expression);set(node,"occlusion",mask);
         update(node,{boost,restore,color,texture,preset:v});sync();
     });
+    const nativeLabels={start_seconds:"Start (s)",duration_seconds:"Duration (s)",fps:"Output FPS",parallel_frames:"Batch Size",expression_mode:"Expression Transfer",expression_strength:"Expression Strength",occlusion:"Occlusion Model"};
+    for(const [key,name] of Object.entries(nativeLabels)){
+        const w=widget(node,key);if(w)w.label=name;
+    }
     const size=widget(node,"parallel_frames");
-    if(size)size.label="Batch Size";
     const processing=selectBox(["Legacy","True Batch"],v=>{
         update(node,{processing:v,tuned:null});
         if(v==="Legacy"&&size?.value>8)set(node,"parallel_frames",8);
@@ -376,37 +391,86 @@ function mountSwap(node){
     const clip=input("number",2,1,3,.5);clip.style.width="45px";
     const frame=button("Preview Frame",()=>node.rvRun("frame"));
     const preview=button("Preview Clip",()=>node.rvRun("clip"));
-    box.append(row(el("span","Processing Mode"),processing),row(el("span","Preset"),preset),scroll,row(frame,preview,clip,el("label","sec")),progress,status);
-    for(const [title,items] of Object.entries({
-        "Advanced Quality":[["boost","Pixel Boost",128,[128,256,384,512]],["restore","Restoration","Off",["Off","Adaptive","GFPGAN","CodeFormer","GPEN 512","GPEN 1024"]],["visibility","Restoration mix",.4],["color","Color match",0],["texture","Texture",0]],
-        "Performance":[["cache","Cache analysis",true],["nvdec","Try NVIDIA decode",false],["tracking","Optical flow tracking",false],["adaptive","Limit workers by VRAM",true]],
-        "Stability & Protection":[
-            ["dual","Dual face parsing",true],["smart_dual","Smart dual parsing",false],
-            ["protection","Mouth protection","Adaptive",["Normal","Adaptive","Preserve Original"]],
-            ["margin","Mouth margin (px)",5,null,20,1],
-            ["sensitivity","Occlusion sensitivity",.75],
-            ["temporal","Temporal mask",true],
-            ["history","Temporal strength",.55,null,.95,.05],
-            ["soft","Soft segmentation",true],
-            ["edge","Edge softness (px)",4,null,16,1]
-        ],
-        "Mask Settings":[["mouth","Mouth preservation",.95],["eyes","Eye detail",.34],["opacity","Mask opacity",1],["erode","Erode (px)",0,null,8,1],["feather","Feather",0,null,12,.5]]
-    })){
+    function explain(control,name,text){
+        control.title=text;
+        control.setAttribute("aria-label",name);
+        return control;
+    }
+    explain(processing,"Processing Mode","Legacy uses independent workers. True Batch groups model calls and limits them by available memory.");
+    explain(preset,"Quality Preset","Changes expression transfer, occlusion, pixel boost, restoration, color and texture. Detection and stability remain independent.");
+    explain(stabilityPreset,"Stability Preset","Applies mouth protection, edge and temporal settings. You can adjust each value afterwards.");
+    explain(clip,"Preview Length","Length of the clip preview in seconds, from 1 to 3.");
+    frame.title="Process the paused frame. Inspect detection, alignment and masks in Preview & Save.";
+    preview.title="Preview motion around the playhead without exporting the clip.";
+    const processingRow=row(el("span","Processing Mode"),processing),presetRow=row(el("span","Quality Preset"),preset);
+    processingRow.title=processing.title;presetRow.title=preset.title;
+    box.append(processingRow,presetRow,scroll,row(frame,preview,clip,el("label","sec")),progress,status);
+    const help={
+        detection_mode:"Legacy uses the original five points. Adaptive checks uncertain faces. Enhanced checks every detected face, even when tracking is enabled.",
+        detection_sensitivity:"Higher values trigger more crop checks in Adaptive mode. This does not lower the face detector threshold.",
+        crop_margin:"Extra space on each side of the detected face for the second pass. Larger margins include more context.",
+        refinement:"Blend reliable mesh points into the five alignment landmarks. Zero keeps crop redetection but skips mesh refinement.",
+        lock_threshold:"Minimum identity similarity when a face is locked in Load Video. Higher values reduce mistaken matches but may miss profiles.",
+        tracking:"Reuse five points for up to four frames with optical flow. Off checks each frame. Ignored for Enhanced and locked faces.",
+        boost:"128 uses one tile per face. 256, 384 and 512 use 4, 9 and 16 tiles respectively and increase processing cost.",
+        restore:"Enhance facial detail after swapping. Adaptive skips small or sharp faces. Off saves time and VRAM.",
+        visibility:"Blend restored details into the swapped face. Zero skips restoration.",
+        color:"Match the swapped face to the original lighting and colors.",
+        texture:"Bring back fine texture from the original face. High values may also bring back noise.",
+        cache:"Reuse detections and masks for the same frames. Turn off for a cold performance comparison.",
+        nvdec:"Try NVIDIA video decoding on supported installations. Falls back to software if unavailable.",
+        adaptive:"Limit concurrency using free VRAM. Keep on when using restoration or LivePortrait.",
+        gpu_masks:"Use CUDA for compatible mask postprocessing in True Batch. Turn off to compare CPU processing.",
+        gpu_mesh:"Request CUDA for Balanced expression landmarks in True Batch when available.",
+        lp_limit:"Maximum faces per LivePortrait call in True Batch. Choose 1 to reduce VRAM use.",
+        dual:"Also parse the generated mouth to protect against displaced or doubled lips.",
+        smart_dual:"Skip some secondary mouth checks in True Batch. Leave off for difficult occlusions.",
+        protection:"Adaptive protects blocked or mismatched mouths. Preserve Original always keeps the original mouth. Normal disables this guard.",
+        margin:"Expand the protected mouth region in aligned face pixels.",
+        sensitivity:"Higher values protect more foreground objects and trigger mouth protection earlier.",
+        temporal:"Use motion to stabilize the mask across frames. Single-frame previews have no history.",
+        history:"Weight of the previous mask. Higher values smooth changes but can delay recovery.",
+        soft:"Use soft segmentation probabilities for gentler transitions around the face.",
+        edge:"Soften segmentation boundaries in the 256 px aligned face.",
+        mouth:"Retain the original mouth interior when expression transfer is enabled.",
+        eyes:"Retain original eye detail when expression transfer is enabled.",
+        opacity:"Overall swap strength. Zero shows the original frame.",
+        erode:"Shrink the swap mask in aligned pixels to avoid hair or background spill.",
+        feather:"Blur the final mask boundary in aligned pixels. Large values can soften fine details."
+    };
+    const groups={
+        "Face Detection":[["detection_mode","Detection Mode","Adaptive",["Legacy","Adaptive","Enhanced"]],["detection_sensitivity","Detection Sensitivity",.55],["crop_margin","Crop Margin",.45],["refinement","Landmark Refinement",.65],["lock_threshold","Face Lock Threshold",.4],["tracking","Optical Flow Tracking",false]],
+        "Face Detail & Color":[["boost","Pixel Boost",128,[128,256,384,512]],["restore","Face Restoration","Off",["Off","Adaptive","GFPGAN","CodeFormer","GPEN 512","GPEN 1024"]],["visibility","Restoration Strength",.4],["color","Color Match",0],["texture","Original Texture",0]],
+        "Expression & Blending":[["mouth","Keep Mouth Interior",.95],["eyes","Keep Eye Detail",.34],["opacity","Swap Opacity",1],["erode","Mask Erosion (px)",0,null,8,1],["feather","Mask Feather (px)",0,null,12,.5]],
+        "Stability & Protection":[["dual","Dual Face Parsing",true],["smart_dual","Smart Dual Parsing",false],["protection","Mouth Protection","Adaptive",["Normal","Adaptive","Preserve Original"]],["margin","Mouth Margin (px)",5,null,20,1],["sensitivity","Occlusion Sensitivity",.75],["soft","Soft Segmentation",true],["edge","Edge Softness (px)",4,null,16,1],["temporal","Temporal Mask",true],["history","Temporal Strength",.55,null,.95,.05]],
+        "Performance":[["cache","Cache Analysis",true],["nvdec","NVIDIA Video Decode",false],["adaptive","Limit by Free VRAM",true]],
+        "True Batch · Hardware":[["gpu_masks","GPU Mask Processing",true],["gpu_mesh","GPU Expression Mesh",false],["lp_limit","LivePortrait Batch Limit",2,[1,2,3,4]]]
+    };
+    for(const [title,items] of Object.entries(groups)){
         const details=el("details");details.append(el("summary",title));scroll.append(details);
         if(title==="Performance")details.append(row(bench),benchmarkInfo);
-        const protection=title==="Stability & Protection";
-        if(protection)details.append(row(el("span","Stability preset"),stabilityPreset,
-            button("Reset",()=>stabilityPreset.onchange(),"Restore this stability preset")));
+        if(title==="Stability & Protection"){
+            const line=row(el("span","Stability Preset"),stabilityPreset,button("Reset",()=>stabilityPreset.onchange(),"Reapply the selected stability settings."));
+            line.title=stabilityPreset.title;details.append(line);
+        }
         for(const [key,label,def,values,max,step] of items){
             const toggle=typeof def==="boolean",value=el("label");
             const field=values?selectBox(values,()=>{}):input(toggle?"checkbox":"range",def,0,max||1,step||.05);
-            fields[key]=()=>{const v=cfg(node)[key]??stability[stabilityPreset.value]?.[key]??def;if(toggle)field.checked=v;else field.value=v;value.textContent=values||toggle?"":String(v);};
+            const line=row(el("span",label),field,value);
+            explain(field,label,help[key]);line.title=help[key];
+            fields[key]=()=>{
+                const v=cfg(node)[key]??stability[stabilityPreset.value]?.[key]??def;
+                if(toggle)field.checked=v;else field.value=v;
+                value.textContent=values||toggle?"":key==="crop_margin"?Math.round(v*100)+"%":String(v);
+            };
             field.oninput=field.onchange=()=>{
                 const v=toggle?field.checked:typeof def==="number"?+field.value:field.value;
-                if(protection){update(node,{[key]:v});fields[key]();return;}
-                update(node,{[key]:v,preset:"Custom"});fields[key]();preset.value="Custom";
+                const change={[key]:v};
+                if(["boost","restore","color","texture"].includes(key))change.preset=preset.value="Custom";
+                if(["gpu_masks","gpu_mesh","lp_limit"].includes(key))change.tuned=null;
+                update(node,change);fields[key]();
             };
-            details.append(row(el("span",label),field,value));
+            details.append(line);
         }
     }
     const refs=el("select");refs.multiple=true;refs.size=3;refs.style.width="100%";
@@ -418,16 +482,18 @@ function mountSwap(node){
         try{refs.replaceChildren(...(await request("references")).map(k=>new Option(k,k)));}
         catch(e){status.textContent=e.message;}
     }),refs,button("Queue references",()=>node.rvRun("batch",[])),forget);
+    explain(refs,"Reference Images","Select one or more input images to queue separate swaps. Use the Load Image connection.");
+    [...batch.querySelectorAll("button")].forEach((b,i)=>b.title=["List the images in the ComfyUI input folder.","Queue a separate job for each selected reference.","Clear the completed-job history without deleting files."][i]);
     scroll.append(batch);
     const sync=()=>{
         processing.value=cfg(node).processing||"Legacy";
         stabilityPreset.value=cfg(node).stability||"Balanced";
         preset.value=cfg(node).preset||"Custom";Object.values(fields).forEach(f=>f());
     };
-    const w=node.addDOMWidget("rv_panel","RV_PANEL",box,{serialize:false,hideOnZoom:false,getMinHeight:()=>315});
-    w.computeSize=width=>[width,315];
-    box.style.minHeight="315px";
-    function resize(){ensurePreview();if(node.size[1]<575)node.setSize([Math.max(395,node.size[0]),640]);sync();}
+    const w=node.addDOMWidget("rv_panel","RV_PANEL",box,{serialize:false,hideOnZoom:false,getMinHeight:()=>375});
+    w.computeSize=width=>[width,375];
+    box.style.minHeight="375px";
+    function resize(){ensurePreview();if(node.size[1]<690||node.size[0]<405)node.setSize([Math.max(405,node.size[0]),Math.max(710,node.size[1])]);sync();}
     const configured=node.onConfigure;
     node.onConfigure=function(...args){configured?.apply(this,args);queueMicrotask(resize);};
     queueMicrotask(resize);
@@ -444,7 +510,7 @@ function mountSwap(node){
         benchmarkInfo.textContent=(d.best?"Applied ":"Testing ")+r.processing+" × "+r.batch_size+" · "+r.fps+" FPS";
         if(d.best){
             benchmarkInfo.title=d.trials.map(t=>t.processing+" × "+t.batch_size+" · "+t.fps+" FPS").join("\n");
-            update(node,{processing:r.processing,tuned:d.key});
+            update(node,{processing:r.processing,tuned:d.key,gpu_masks:r.gpu_masks??true,gpu_mesh:r.gpu_mesh??false,lp_limit:r.lp_limit??2});
             set(node,"parallel_frames",r.batch_size);sync();
         }
     };
@@ -563,10 +629,11 @@ function comparison(node,box,status,player){
         if(compare)sync();else original.pause();
     });
     slide.oninput=split;
-    const views=selectBox(["Swapped","Original","Mask","Overlay","Occlusion"],v=>{
+    const views=selectBox(["Swapped","Original","Mask","Overlay","Occlusion","Detection","Landmarks","Alignment","Confidence"],v=>{
         if(!isFrame||!current)return;
-        image.src=endpoint("temp",current.file.replace(/(?:_frame\.png|\.mp4)$/,"_"+({Swapped:"frame",Original:"source",Mask:"mask",Overlay:"overlay",Occlusion:"occ"}[v])+".png"));
+        image.src=endpoint("temp",current.file.replace(/(?:_frame\.png|\.mp4)$/,"_"+({Swapped:"frame",Original:"source",Mask:"mask",Overlay:"overlay",Occlusion:"occ",Detection:"detection",Landmarks:"landmarks",Alignment:"alignment",Confidence:"confidence"}[v])+".png"));
     });
+    views.title="Detection compares initial and selected points. Landmarks shows the mesh. Alignment shows the input crop. Confidence reports detector score and geometry risk.";
     const loop=button("Loop",()=>{player.loop=!player.loop;loop.classList.toggle("rv-on",player.loop);});
     const full=button("⛶",()=>document.fullscreenElement?document.exitFullscreen():box.requestFullscreen(),"Fullscreen");
     const open=button("Output ↗",async()=>{
@@ -617,7 +684,7 @@ function comparison(node,box,status,player){
         status.title=status.textContent=name||("Preview · "+offset.toFixed(3)+" s · "+current.frames+" frames");
         const perf=current.stats||{};
         diagnostics={benchmark:current.benchmark_report,render:perf,frames:current.frames,faces:current.hits,
-            settings:Object.fromEntries(["expression_mode","expression_strength","occlusion","boost","restore","dual","smart_dual","tracking","temporal","cache","hardware_decode","rate"].map(k=>[k,current[k]]))};
+            settings:Object.fromEntries(["detection_mode","detection_sensitivity","crop_margin","refinement","lock_threshold","expression_mode","expression_strength","occlusion","boost","restore","dual","smart_dual","tracking","temporal","cache","hardware_decode","rate"].map(k=>[k,current[k]]))};
         download.disabled=false;
         const test=current.benchmark_report;
         const summary=test?"Processing "+test.best.fps+" FPS · End-to-end "+(test.end_to_end?.render_fps??"–")+" FPS":
@@ -923,7 +990,7 @@ if(standalone){
         try{
             const panel=mount(node,type);
             if(panel)instances.set(node,panel);
-        }catch(error){console.error("[RV Studio 1.6.2]",type,error);}
+        }catch(error){console.error("[RV Studio 1.7.0]",type,error);}
     }
     app.registerExtension({
         name:"RVStudio.Studio130",
@@ -932,5 +999,5 @@ if(standalone){
         afterConfigureGraph(){for(const node of app.graph?._nodes||[])attach(node,true);},
         setup(){for(const node of app.graph?._nodes||[])attach(node);}
     });
-    console.info("[RV Studio 1.6.2] Gallery extension loaded");
+    console.info("[RV Studio 1.7.0] Gallery extension loaded");
 }

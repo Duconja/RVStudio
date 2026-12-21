@@ -18,7 +18,7 @@ def profile(cfg, mode, mask):
 
     gpu = torch.cuda.get_device_name() if torch.cuda.is_available() else "cpu"
     params = [
-        "162",
+        "170",
         gpu,
         torch.__version__,
         onnxruntime.__version__,
@@ -29,6 +29,10 @@ def profile(cfg, mode, mask):
         *[
             cfg.get(k)
             for k in (
+                "detection_mode",
+                "detection_sensitivity",
+                "crop_margin",
+                "refinement",
                 "boost",
                 "restore",
                 "dual",

@@ -2,6 +2,7 @@
 
 import os
 from contextlib import nullcontext
+from .detection import Refiner, DEFAULTS, configure
 from .quality import Restore, boost, finish
 from .performance import Cache, Track, Stats
 import sys
@@ -207,21 +208,25 @@ def prepare(
     swapper = reactor.getFaceSwapModel(str(weights))
     analysis = reactor.getAnalysisModel()
     detector = getattr(analysis, "models", {}).get("detection")
-    if detector is not None and detector.__class__.__module__.startswith(
+    configure(cfg)
+    native = detector is not None and detector.__class__.__module__.startswith(
         "reactor_core"
-    ):
+    )
 
-        def target(img):
-            for size in (640, 320):
-                boxes, keys = detector.detect(img, input_size=(size, size))
-                if len(boxes) and keys is not None:
-                    i = np.prod(boxes[:, 2:4] - boxes[:, :2], axis=1).argmax()
-                    return SimpleNamespace(kps=keys[i], bbox=boxes[i, :4])
-            return None
-    else:
-
-        def target(img):
-            return largest(analysis.get(img))
+    def candidates(img, initial=False):
+        if not native:
+            return analysis.get(img)
+        sizes = (640, 320) if initial and cfg["detection_mode"] == "Legacy" else (640,)
+        for size in sizes:
+            boxes, keys = detector.detect(img, input_size=(size, size))
+            if len(boxes) and keys is not None:
+                return [
+                    SimpleNamespace(
+                        kps=k, bbox=box[:4], det_score=box[4] if len(box) > 4 else None
+                    )
+                    for k, box in zip(keys, boxes)
+                ]
+        return []
 
     print(f"[RV] Expression {mode} | strength {strength} | occlusion {occlusion}")
     opt = settings(cfg)
@@ -256,7 +261,17 @@ def prepare(
         stats,
         cfg.get("cache", True),
     )
-    cache.detection_scope = f"det161|{version}|{type(detector)}|{providers}".encode()
+
+    def make_mesh():
+        return method if isinstance(method, Balanced) else Balanced(root, False)
+
+    refiner = Refiner(cfg, stats, points, make_mesh)
+    if cfg.get("preview") == "frame":
+        stats.debug_template = points
+    signature = tuple(cfg[k] for k in DEFAULTS)
+    cache.detection_scope = (
+        f"det170|{signature}|{version}|{type(detector)}|{providers}".encode()
+    )
 
     def provider(model):
         session = getattr(model, "session", None)
@@ -280,9 +295,12 @@ def prepare(
         stats.providers["mesh"] = method.mesh.model.get_providers()
     elif method:
         stats.providers["portrait"] = str(method.device)
+    tracking = bool(
+        cfg.get("tracking") and anchor is None and cfg["detection_mode"] != "Enhanced"
+    )
     stats.flags.update(
         cache=cache.db is not None,
-        tracking=bool(cfg.get("tracking") and anchor is None),
+        tracking=tracking,
         locked=anchor is not None,
         boost=factor,
         expression=mode,
@@ -292,18 +310,24 @@ def prepare(
     if anchor is not None:
         x, y = cfg["lock"][:2]
         px, py = x * anchor.shape[1], y * anchor.shape[0]
-        candidates = [
+        matches = [
             f
             for f in analysis.get(anchor)
             if f.bbox[0] <= px <= f.bbox[2] and f.bbox[1] <= py <= f.bbox[3]
         ]
-        if not candidates:
+        if not matches:
             raise ValueError(
                 "No face at lock point. Click inside a visible face or unlock."
             )
-        locked = candidates[0].normed_embedding
+        locked = matches[0].normed_embedding
         if locked is None:
             raise ValueError("ReActor recognition model unavailable.")
+
+    def find(img, initial=False):
+        if serial or not native:
+            with det_lock:
+                return candidates(img, initial)
+        return candidates(img, initial)
 
     def detect(img, token=None):
         with stats.stage("detect"):
@@ -316,20 +340,16 @@ def prepare(
                     if f.normed_embedding is not None
                 ]
                 score, i = max(scores, default=(-1, 0))
-                return np.float32(faces[i].kps) if score >= 0.40 else None
-
-            def calculate():
-                if serial or detector is None:
-                    with det_lock:
-                        face = target(img)
-                else:
-                    face = target(img)
-                return b"" if face is None else np.float32(face.kps).tobytes()
-
-            data = cache.get("detect", img if token is None else token, calculate)
-            return (
-                np.frombuffer(data, np.float32).reshape(5, 2).copy() if data else None
-            )
+                if score < cfg.get("lock_threshold", 0.40):
+                    return None
+                data = refiner.resolve(img, faces[i], find)
+            else:
+                key, data = cache.lookup("detect", img if token is None else token)
+                if data is None:
+                    data = refiner.resolve(img, largest(find(img, True)), find)
+                    if not refiner.disabled:
+                        cache.store(key, data)
+            return refiner.unpack(img, data)
 
     def cached_masks(crop):
         def calculate():
@@ -389,7 +409,7 @@ def prepare(
                 history,
             )
 
-    if cfg.get("tracking") and locked is None:
+    if tracking:
         process.plan = Track(detect)
     if history is not None:
 

@@ -1,4 +1,4 @@
-# RV Studio 1.6.2 for ComfyUI
+# RV Studio 1.7.0 for ComfyUI
 
 Five ComfyUI nodes for ReActor video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
@@ -85,15 +85,38 @@ Supported formats include PNG, JPEG, WebP, GIF, BMP and AVIF, depending on brows
 | Hybrid | Combines BiSeNet facial regions with XSeg visibility to reduce changes to objects covering the face. |
 | BiSeNet | Uses regional masking alone. Useful for comparisons or when XSeg is unavailable. |
 
-**Advanced Quality** includes restoration, blending strength, color matching and texture transfer. Put compatible GFPGAN, CodeFormer or GPEN BFR 512/1024 ONNX models in `models/facerestore_models`. The node expects RGB NCHW input and output in the range −1 to 1, with an optional fidelity parameter. Adaptive skips small or sharp faces and uses local sharpening if a compatible model is missing.
+**Face Detail & Color** includes restoration, blending strength, color matching and texture transfer. Put compatible GFPGAN, CodeFormer or GPEN BFR 512/1024 ONNX models in `models/facerestore_models`. The node expects RGB NCHW input and output in the range −1 to 1, with an optional fidelity parameter. Adaptive skips small or sharp faces and uses local sharpening if a compatible model is missing.
 
 **Presets** range from Draft to Ultra. Quality uses four INSwapper passes per frame. Ultra uses nine passes and LivePortrait. Pixel Boost 512 uses 16 passes. Pixel Boost processes subpixel samples with the native 128 model and requires access to its ONNX session.
 
-**Mask Settings** adjust mouth and eye preservation, opacity, erosion and feathering. In Preview Frame, select Swapped, Original, Mask, Overlay or Occlusion. Occlusion shows XSeg obstacles inside the aligned face region and requires Hybrid mode.
+**Expression & Blending** controls adjust mouth and eye preservation, opacity, erosion and feathering. In Preview Frame, select Swapped, Original, Mask, Overlay or Occlusion. Occlusion shows XSeg obstacles inside the aligned face region and requires Hybrid mode.
 
 To inspect the first processed frame separately, connect `first_mask` to **Convert Mask to Image → Preview Image**. White favors the swap and black preserves the original. A frame with no detected face gives a black mask. Thin objects, profiles and poor lighting can still cause artifacts. Use Preview Clip to assess motion. Preview Frame starts without history.
 
-### True Batch in 1.6
+### Face Detection
+
+Detection Mode is independent of Processing Mode and both presets. Existing workflows without detection settings start in **Adaptive**. Choose **Legacy** under Face Detection to restore the previous detector behavior. Hover over each setting for help.
+
+| Detection Mode | When it checks the original-resolution crop |
+| --- | --- |
+| Legacy | Never. Uses the original ReActor detection path. |
+| Adaptive | Checks a detected face when the score is low or its five landmarks have unusual geometry. |
+| Enhanced | Checks every detected face and bypasses optional optical flow tracking. Cached results can still be reused. |
+
+Start with Detection Sensitivity 0.55, Crop Margin 45% on each side and Landmark Refinement 0.65. Increase sensitivity to check more frames. Set refinement to zero to compare crop detection alone. The mesh uses the existing MediaPipe ONNX asset. It may download on first use, including a diagnostic frame preview. If it is unavailable the detector points are retained. Balanced expression transfer still requires its usual mesh model.
+
+The crop check requires overlap with the selected face and nearby keypoints. Unreliable mesh points keep their detector locations. Face Lock Threshold applies only to locked identities. The optional tracking switch is off by default. The two new modes have no multi-scale search or tracking recovery. If initial detection fails, the frame passes through unchanged.
+
+Pause on a difficult angle and select **Preview Frame**. In **Preview & Save** compare these views.
+
+- **Detection** marks the initial points in orange and selected points in green.
+- **Landmarks** shows the mesh or the five points when the mesh is disabled or unavailable.
+- **Alignment** shows the aligned input before Pixel Boost tiling.
+- **Confidence** shows the selected detector score when available, the initial geometry risk estimate and the selected method. Risk is a heuristic, not a measured head angle.
+
+For speed comparisons turn off Cache Analysis or use the hardware benchmark. Check `detection_checks`, `crop_selected`, `mesh_selected`, `crop_detection` and `detection_mesh` in diagnostics. **True Batch · Hardware** exposes GPU mask processing, GPU expression mesh and the LivePortrait batch limit. Manual changes override the last hardware tuning result.
+
+### True Batch
 
 The example selects **True Batch** and **Batch Size 4**. Existing 1.5 workflows default to Legacy. Start with a short clip and compare the two modes on the same scene. Keep **Smart dual parsing** off for the closest match to full lip protection.
 
@@ -161,8 +184,8 @@ The second node has a separate stability preset. It leaves expression mode, Pixe
 ## Performance and batch processing
 
 - The analysis cache stores original detections and masks separately from corrected lip masks keyed by the processed crop. Its keys include frame or crop content and analysis settings. The SQLite database is limited to about 2 GiB. Thumbnails and metadata are stored separately under `ComfyUI/user/rvstudio_cache` or `RV_CACHE_DIR`. These files can contain sensitive imagery and facial data. Close ComfyUI before removing the cache directory. Disabling analysis caching leaves existing data on disk.
-- Optional optical flow tracking predicts positions for up to four frames between detections. It is off by default. **Limit workers by VRAM** uses a heuristic. If memory runs low, reduce parallel frames to 1 or start ComfyUI with `RV_MASK_CPU=1`. Legacy serializes LivePortrait generation. True Batch groups expression transfers subject to memory limits.
-- **Try NVIDIA decode** enables PyAV CUDA decoding. If opening the stream fails, the node retries on CPU. Disable it if your driver fails during playback.
+- Optional optical flow tracking predicts positions for up to four frames between detections. It is off by default. **Limit by Free VRAM** uses a heuristic. If memory runs low, reduce parallel frames to 1 or start ComfyUI with `RV_MASK_CPU=1`. Legacy serializes LivePortrait generation. True Batch groups expression transfers subject to memory limits.
+- **NVIDIA Video Decode** enables PyAV CUDA decoding. If opening the stream fails, the node retries on CPU. Disable it if your driver fails during playback.
 - Use **Ctrl** or **Shift** while clicking server thumbnails, then click **Queue selected**. Each video runs as a separate ComfyUI job. All selected videos share the time range. Face locking is cleared for multi-video jobs.
 - For multiple identities, open **Batch** in FaceSwap and choose images from the root of `input`. Use the standard Load Image node with the FACE_MODEL socket disconnected. **Queue references** processes the current video. **Queue selected** combines selected videos and references.
 - To resume a batch, repeat the selection. On localhost or HTTPS, the browser remembers completed jobs and checks that saved files still exist. A partially rendered video starts over. Use **Reset completed list** after replacing a reference under the same name or to repeat a batch. It leaves saved files intact.
@@ -198,6 +221,6 @@ venv\Scripts\python.exe custom_nodes\RVStudio\assets.py --liveportrait
 
 Run `python tests/smoke.py` from the RVStudio directory in your ComfyUI environment. The offline test uses synthetic video to check registration, workflow connections, frame selection, previews, audio, export, caching and Pixel Boost sample assembly.
 
-Run `python tests/test_batch.py` for static ONNX conversion, Pixel Boost reconstruction, ordering, fallback and memory retry checks. This requires ONNX and PyTorch. Expression and mask models were tested on CPU. Video integration tests used a simulated ReActor swap. Gallery tests used ComfyUI frontend 1.61.20 with a simulated backend. A full Windows installation, RTX 3060 CUDA processing and NVENC have not been verified in that test environment.
+Run `python tests/test_detection.py` for detection and overlay checks. Run `python tests/test_batch.py` for static ONNX conversion, Pixel Boost reconstruction, ordering, fallback and memory retry checks. This requires ONNX and PyTorch. Expression and mask models were tested on CPU. Video integration tests used a simulated ReActor swap. Gallery tests used ComfyUI frontend 1.61.20 with a simulated backend. A full Windows installation, RTX 3060 CUDA processing and NVENC have not been verified in that test environment.
 
 LivePortrait modules in `lp/` come from [KwaiVGI/LivePortrait](https://github.com/KwaiVGI/LivePortrait/tree/main/src/modules) under the [MIT license](lp/LICENSE). [LivePortrait weights](https://huggingface.co/KlingTeam/LivePortrait), [MediaPipe ONNX](https://huggingface.co/senty-au/face_landmarks_detector-ONNX) and [BiSeNet and XSeg](https://github.com/facefusion/facefusion-assets/releases/tag/models-3.1.0) have their own terms. Model weights are downloaded separately. Use footage and likenesses you have permission to use.
