@@ -5,8 +5,7 @@ import numpy as np
 from .assets import bisenet, ensure, BIS, digest
 
 
-@lru_cache(maxsize=6)
-def session(path, mtime, cuda):
+def _load_session(path, mtime, cuda):
     import onnxruntime as ort
 
     opts = ort.SessionOptions()
@@ -14,7 +13,16 @@ def session(path, mtime, cuda):
     opts.inter_op_num_threads = 1
     providers = ["CPUExecutionProvider"]
     if cuda and "CUDAExecutionProvider" in ort.get_available_providers():
-        providers.insert(0, "CUDAExecutionProvider")
+        providers.insert(
+            0,
+            (
+                "CUDAExecutionProvider",
+                {
+                    "arena_extend_strategy": "kSameAsRequested",
+                    "cudnn_conv_algo_search": "HEURISTIC",
+                },
+            ),
+        )
     try:
         model = ort.InferenceSession(str(path), sess_options=opts, providers=providers)
     except Exception:
@@ -26,9 +34,16 @@ def session(path, mtime, cuda):
     return model
 
 
+# Separate caches let a restoration change keep the active mask networks.
+sessions = {
+    role: lru_cache(maxsize=1)(_load_session)
+    for role in ("bisenet", "xseg", "mesh", "restore")
+}
+
+
 class Network:
-    def __init__(self, path, cuda=True, outputs=1):
-        self.model = session(
+    def __init__(self, path, cuda=True, outputs=1, role="bisenet"):
+        self.model = sessions[role](
             path, path.stat().st_mtime_ns, cuda and os.getenv("RV_MASK_CPU") != "1"
         )
         self.outputs = [o.name for o in self.model.get_outputs()[:outputs]]
@@ -50,6 +65,22 @@ def model_digest(path, mtime, size):
     return digest(path)
 
 
+class BasicMasks:
+    net = xseg = device = None
+    version = "ellipse"
+    standard = True
+
+    def __init__(self, opt):
+        self.opt = opt
+        z = np.zeros((256, 256), np.float32)
+        oval = z.copy()
+        cv2.ellipse(oval, (128, 133), (84, 104), 0, 0, 360, 1, -1)
+        self.planes = (blur(oval, 7 + opt["edge"]), z, z, np.ones_like(z), z)
+
+    def analyze(self, cache, crops, runner=None, generated=()):
+        return [self.planes] * len(crops), []
+
+
 class Masks:
     def __init__(self, root, hybrid, opt, gpu=False):
         self.opt = opt
@@ -63,7 +94,9 @@ class Masks:
             self.transfer = Transfers()
             self.device = cuda_device(self.net.model)
         self.xseg = (
-            Network(ensure(root, "face_parsing/xseg_1.onnx")) if hybrid else None
+            Network(ensure(root, "face_parsing/xseg_1.onnx"), role="xseg")
+            if hybrid
+            else None
         )
         layout = os.getenv("RV_LABELS", "standard").lower()
         if layout not in ("standard", "legacy"):
@@ -127,9 +160,7 @@ class Masks:
         lips[:116] = 0
         if mouth_only:
             return lips
-        return self.finish_skin(
-            region(self.keep), region([self.inner]), region([4, 5]), lips
-        )
+        return np.stack((region(self.keep), region([self.inner]), region([4, 5]), lips))
 
     def gpu_regions(self, crops, mouth_only):
         from .accelerator import bound
@@ -182,12 +213,9 @@ class Masks:
             self.transfer.download(small.mul_(255).round_().byte()).astype(np.float32)
             / 255
         )
-        return [
-            row[0] if mouth_only else self.finish_skin(row[1], row[2], row[3], row[0])
-            for row in data
-        ]
+        return [row[0] if mouth_only else row[[1, 2, 3, 0]] for row in data]
 
-    def many(self, crops, runner, mouth_only=False):
+    def raw(self, crops, runner, mouth_only=False):
         from .accelerator import oom
 
         def parse_group(group):
@@ -205,16 +233,54 @@ class Masks:
                 raise ValueError("BiSeNet batch mismatch")
             return [self.regions(r, mouth_only) for r in raw]
 
-        parsed = runner.map("parse", crops, parse_group)
+        return (
+            runner.map("parse", crops, parse_group)
+            if runner
+            else [self.parse(c, mouth_only) for c in crops]
+        )
+
+    def analyze(self, cache, crops, runner=None, generated=()):
+        # Store class planes before edge tuning. XSeg only sees original faces.
+        requests = [("mask", c, (4, 256, 256)) for c in crops] + [
+            ("lips", c, (256, 256)) for c in generated
+        ]
+
+        def compute(missing):
+            only_lips = all(kind == "lips" for kind, _, _ in missing)
+            planes = self.raw([img for _, img, _ in missing], runner, only_lips)
+            return [
+                p[-1] if kind == "lips" and not only_lips else p
+                for (kind, _, _), p in zip(missing, planes)
+            ]
+
+        parsed = cache.planes(requests, compute) if cache else compute(requests)
+
+        def visibility(items):
+            def run(group):
+                data = self.xseg.run(np.stack(group).astype(np.float32) / 255)[0]
+                return data.reshape(len(group), 256, 256)
+
+            return (
+                runner.map("xseg", items, run)
+                if runner
+                else [run([c])[0] for c in items]
+            )
+
+        vis = [None] * len(crops)
+        if self.xseg:
+            vis = (
+                cache.many("xseg", crops, visibility, (256, 256))
+                if cache
+                else visibility(crops)
+            )
+        return [
+            self.combine(self.finish_skin(*p), v) for p, v in zip(parsed, vis)
+        ], parsed[len(crops) :]
+
+    def many(self, crops, runner, mouth_only=False):
         if mouth_only:
-            return parsed
-
-        def xseg(group):
-            data = self.xseg.run(np.stack(group).astype(np.float32) / 255)[0]
-            return data.reshape(len(group), 256, 256)
-
-        vis = runner.map("xseg", crops, xseg) if self.xseg else [None] * len(crops)
-        return [np.stack(self.combine(p, v)) for p, v in zip(parsed, vis)]
+            return self.raw(crops, runner, True)
+        return [np.stack(p) for p in self.analyze(None, crops, runner)[0]]
 
     def finish_skin(self, skin, inner, eyes, lips):
         if self.opt["soft"]:
@@ -229,7 +295,7 @@ class Masks:
         return alpha, blur(inner, 1.5), blur(eyes, 1.5), lips
 
     def __call__(self, crop):
-        parsed = self.parse(crop)
+        parsed = self.finish_skin(*self.parse(crop))
         visibility = (
             self.xseg.run(crop[None].astype(np.float32) / 255)[0].squeeze()
             if self.xseg
@@ -268,9 +334,11 @@ XY = np.stack(np.meshgrid(np.arange(256), np.arange(256)), axis=-1).astype(np.fl
 
 class Balanced:
     def __init__(self, root, gpu=False):
-        self.mesh = Network(ensure(root, "rvstudio/mesh.onnx"), gpu, 2)
+        self.mesh = Network(ensure(root, "rvstudio/mesh.onnx"), gpu, 2, role="mesh")
 
-    def batch(self, originals, swaps, strength, runner):
+    cache = None
+
+    def batch(self, originals, swaps, strength, runner, known=None):
         def points(group):
             pts, conf = self.mesh.run(
                 np.stack(group)[:, :, :, ::-1].astype(np.float32) / 255
@@ -283,8 +351,37 @@ class Balanced:
             ]
 
         n = len(originals)
-        xy = runner.map("mesh", originals + swaps, points)
-        return [self.warp(a, b, s, strength) for a, b, s in zip(xy[:n], xy[n:], swaps)]
+        xy = list(known) if known is not None else [None] * n
+        jobs = []
+        for i, crop in enumerate(originals):
+            if xy[i] is not None:
+                if self.cache:
+                    self.cache.stats.counts["mesh_reused"] += 1
+                continue
+            key, value = self.cache.lookup("mesh", crop) if self.cache else (None, None)
+            if value is None:
+                jobs.append((i, key))
+            elif value:
+                xy[i] = np.frombuffer(value, np.float32).reshape(478, 2)
+        items = [originals[i] for i, _ in jobs] + swaps
+        found = (
+            runner.map("mesh", items, points)
+            if runner
+            else [self.points(c) for c in items]
+        )
+        for (i, key), a in zip(jobs, found):
+            xy[i] = a
+            if key is not None:
+                self.cache.store(
+                    key,
+                    a.astype(np.float32, copy=False).tobytes()
+                    if a is not None
+                    else b"",
+                )
+        return [
+            self.warp(a, b, s, strength)
+            for a, b, s in zip(xy, found[len(jobs) :], swaps)
+        ]
 
     def points(self, crop):
         pts, confidence, *_ = self.mesh.run(

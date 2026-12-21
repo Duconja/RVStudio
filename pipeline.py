@@ -332,8 +332,6 @@ def render(
                     img = pixels(f)
                 if kind == "frame":
                     save_png(output, "source", img)
-                    if hasattr(stats, "debug_template"):
-                        stats.debug_source = img.copy()
                 if stamp is None or f.pts is None:
                     return img
                 # PTS, source version and a small visual check. Never hash the entire BGR frame.
@@ -369,38 +367,22 @@ def render(
                             roi, alpha = region[:2]
                             preview[roi] = alpha
                         if kind == "frame":
-                            if hasattr(stats, "debug_source"):
-                                from .detection import draw_views
-
-                                for suffix, im in draw_views(
-                                    stats.debug_source,
-                                    stats,
-                                    stats.debug_template,
-                                    cfg.get("boost", 128),
-                                ):
-                                    save_png(output, suffix, im)
-                                del stats.debug_source
-                            occ = np.zeros_like(preview)
-                            if (
-                                region is not None
-                                and len(region) > 2
-                                and region[2] is not None
-                            ):
-                                occ[roi] = region[2]
-                            tint = np.full_like(frame, [112, 230, 48])
-                            overlay = cv2.addWeighted(frame, 0.55, tint, 0.45, 0)
-                            for suffix, im in (
-                                ("mask", preview * 255),
-                                ("occ", occ * 255),
-                                ("frame", frame),
-                                (
-                                    "overlay",
-                                    np.where(
-                                        (preview > 0.1)[..., None], overlay, frame
-                                    ),
-                                ),
-                            ):
-                                save_png(output, suffix, im)
+                            save_png(output, "frame", frame)
+                            data = {
+                                k: getattr(stats, "debug_" + k)
+                                for k in ("template", "detection", "mesh")
+                                if getattr(stats, "debug_" + k, None) is not None
+                            }
+                            data.update(side=cfg.get("boost", 128), shape=preview.shape)
+                            if region is not None:
+                                data.update(
+                                    origin=[sl.start or 0 for sl in roi],
+                                    mask=np.uint8(alpha * 255),
+                                    overlay=alpha > 0.1,
+                                )
+                                if len(region) > 2 and region[2] is not None:
+                                    data["occ"] = np.uint8(region[2] * 255)
+                            np.savez(output.with_suffix(".npz"), **data)
                         else:
                             with (
                                 stats.stage("encoder_start") if stats else nullcontext()
@@ -435,8 +417,9 @@ def render(
                         stack.close()
             print(f"[RV] Face found in {hits}/{count} frames.")
             if stats:
-                total_elapsed = time.perf_counter() - requested_at
-                report = stats.report(count, cfg)
+                finished = time.perf_counter()
+                total_elapsed = finished - requested_at
+                report = stats.report(count, cfg, finished=finished)
                 report.update(
                     setup_ms=round((began - requested_at) * 1000, 2),
                     render_s=round(total_elapsed, 4),
@@ -457,6 +440,7 @@ def render(
     except BaseException:
         output.unlink(missing_ok=True)
         if kind == "frame":
+            output.with_suffix(".npz").unlink(missing_ok=True)
             for suffix in (
                 "frame",
                 "source",
@@ -535,3 +519,54 @@ def open_input(source, cfg):
             print("[RV] Hardware decoding unavailable, using CPU.", e)
     cfg["hardware_decode"] = False
     return av.open(str(source))
+
+
+def preview_view(path):
+    """Materialize one diagnostic PNG from the render's local sidecar."""
+    from types import SimpleNamespace
+    from .detection import draw_views, VIEWS
+
+    stem, name = path.stem.rsplit("_", 1)
+    if name not in (*VIEWS, "mask", "occ", "overlay"):
+        return
+
+    def read(suffix):
+        raw = path.with_name(stem + "_" + suffix + ".png").read_bytes()
+        return cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+
+    with np.load(path.with_name(stem + ".npz"), allow_pickle=False) as data:
+        if name in VIEWS:
+            stats = SimpleNamespace(
+                debug_detection=data.get("detection"), debug_mesh=data.get("mesh")
+            )
+            image = next(
+                img
+                for key, img in draw_views(
+                    read("source"), stats, data.get("template"), int(data["side"])
+                )
+                if key == name
+            )
+        else:
+            image = (
+                read("frame")
+                if name == "overlay"
+                else np.zeros(tuple(data["shape"]), np.uint8)
+            )
+            if name in data:
+                a = data[name]
+                y, x = data["origin"]
+                region = image[y : y + a.shape[0], x : x + a.shape[1]]
+                if name == "overlay":
+                    tint = np.full_like(region, [112, 230, 48])
+                    region[a] = cv2.addWeighted(region, 0.55, tint, 0.45, 0)[a]
+                else:
+                    region[:] = a
+    temp = path.with_name(uuid4().hex + ".tmp")
+    try:
+        ok, png = cv2.imencode(".png", image)
+        if not ok:
+            raise ValueError("PNG encoding failed")
+        temp.write_bytes(png.tobytes())
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)

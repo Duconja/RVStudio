@@ -355,12 +355,14 @@ function mountSwap(node){
     const status=el("span","Ready · use timeline in Load Video");status.className="rv-info";
     node.rvInfo=status;
     const progress=el("progress");progress.max=1;progress.value=0;
+    const defaults={};
+    // Every processing field starts from its declared default, including hidden groups.
     const presets={
-        Draft:["Off","BiSeNet",128,"Off",0,0],
-        Fast:["Off","BiSeNet",128,"Off",.3,0],
-        Balanced:["Balanced","Hybrid",128,"Adaptive",.45,.15],
-        Quality:["Balanced","Hybrid",256,"Adaptive",.5,.25],
-        Ultra:["LivePortrait","Hybrid",384,"Adaptive",.5,.25]
+        Draft:{expression:"Off",mask:"Basic",size:8,stability:"Fast",detection_mode:"Legacy",protection:"Normal",soft:false,edge:0,gpu_masks:false},
+        Fast:{expression:"Off",mask:"BiSeNet",size:8,stability:"Fast",color:.3},
+        Balanced:{expression:"Balanced",mask:"Hybrid",size:4,stability:"Balanced",color:.45,texture:.15,smart_dual:true},
+        Quality:{expression:"Balanced",mask:"Hybrid",size:2,stability:"Quality",boost:256,restore:"Adaptive",color:.5,texture:.25},
+        Ultra:{expression:"LivePortrait",mask:"Hybrid",size:2,stability:"Quality",boost:384,restore:"Adaptive",color:.7,texture:.4,detection_mode:"Enhanced",lp_limit:1}
     };
     const stability={
         Fast:{dual:false,protection:"Adaptive",margin:3,sensitivity:.6,temporal:false,history:.4,soft:true,edge:2},
@@ -368,22 +370,53 @@ function mountSwap(node){
         Quality:{dual:true,protection:"Adaptive",margin:7,sensitivity:.85,temporal:true,history:.7,soft:true,edge:6}
     };
     const stabilityPreset=selectBox(Object.keys(stability),v=>{
-        update(node,{stability:v,...stability[v]});sync();
+        custom({stability:v,smart_dual:false,...stability[v]});sync();
     });
     const fields={};
     const preset=selectBox(["Custom",...Object.keys(presets)],v=>{
-        if(!presets[v])return;
-        const [expression,mask,boost,restore,color,texture]=presets[v];
-        set(node,"expression_mode",expression);set(node,"occlusion",mask);
-        update(node,{boost,restore,color,texture,preset:v});sync();
+        if(!presets[v])return custom({});
+        const {native,options}=recipe(v);
+        for(const [k,value] of Object.entries(native))set(node,k,value);
+        update(node,options);sync();
     });
+    function recipe(v){
+        const {expression,mask,size,...extra}=presets[v];
+        const native={expression_mode:expression,expression_strength:.8,occlusion:mask,parallel_frames:size};
+        return {native,options:{...defaults,...stability[extra.stability],...extra,processing:"True Batch",direct:true,tuned:null,preset:v}};
+    }
+    function custom(change){
+        preset.value="Custom";
+        update(node,{...change,preset:"Custom",tuned:null});
+    }
+    function checkPreset(){
+        const c=cfg(node);
+        if(!Object.hasOwn(presets,c.preset))return;
+        const {native,options}=recipe(c.preset);
+        if(Object.entries(native).some(([k,v])=>widget(node,k)?.value!==v)||
+           Object.entries(options).some(([k,v])=>c[k]!==v))custom({});
+    }
+    for(const key of ["parallel_frames","expression_mode","expression_strength","occlusion"]){
+        const w=widget(node,key);
+        if(!w)continue;
+        const cb=w.callback;
+        w.callback=function(...args){
+            const result=cb?.apply(this,args);
+            queueMicrotask(checkPreset);
+            return result;
+        };
+    }
+    const previousChange=node.onWidgetChanged;
+    node.onWidgetChanged=function(name,...args){
+        if(["parallel_frames","expression_mode","expression_strength","occlusion"].includes(name))queueMicrotask(checkPreset);
+        return previousChange?.call(this,name,...args);
+    };
     const nativeLabels={start_seconds:"Start (s)",duration_seconds:"Duration (s)",fps:"Output FPS",parallel_frames:"Batch Size",expression_mode:"Expression Transfer",expression_strength:"Expression Strength",occlusion:"Occlusion Model"};
     for(const [key,name] of Object.entries(nativeLabels)){
         const w=widget(node,key);if(w)w.label=name;
     }
     const size=widget(node,"parallel_frames");
     const processing=selectBox(["Legacy","True Batch"],v=>{
-        update(node,{processing:v,tuned:null});
+        custom({processing:v});
         if(v==="Legacy"&&size?.value>8)set(node,"parallel_frames",8);
     });
     const benchmarkInfo=el("span","");
@@ -397,7 +430,7 @@ function mountSwap(node){
         return control;
     }
     explain(processing,"Processing Mode","Legacy uses independent workers. True Batch groups model calls and limits them by available memory.");
-    explain(preset,"Quality Preset","Changes expression transfer, occlusion, pixel boost, restoration, color and texture. Detection and stability remain independent.");
+    explain(preset,"Quality Preset","Resets all processing and hardware options. Editing any of them switches to Custom. Clip and face selection stay unchanged.");
     explain(stabilityPreset,"Stability Preset","Applies mouth protection, edge and temporal settings. You can adjust each value afterwards.");
     explain(clip,"Preview Length","Length of the clip preview in seconds, from 1 to 3.");
     frame.title="Process the paused frame. Inspect detection, alignment and masks in Preview & Save.";
@@ -414,6 +447,11 @@ function mountSwap(node){
         tracking:"Reuse five points for up to four frames with optical flow. Off checks each frame. Ignored for Enhanced and locked faces.",
         boost:"128 uses one tile per face. 256, 384 and 512 use 4, 9 and 16 tiles respectively and increase processing cost.",
         restore:"Enhance facial detail after swapping. Adaptive skips small or sharp faces. Off saves time and VRAM.",
+        direct:"True Batch processes the aligned swap directly and pastes once. Disable for classic ReActor blending.",
+        min_span:"Adaptive restoration skips faces with less than this eye spacing in the source frame. Zero disables the size check.",
+        sharpness:"Adaptive skips faces above this Laplacian variance at 128 px. Lower values skip more faces. Zero disables this check.",
+        restore_io:"Transfer 8-bit crops for compatible fixed-size CUDA restoration models in True Batch. Falls back to standard ONNX.",
+        reserve:"Free VRAM headroom in MiB for adaptive limits. This is a scheduling estimate, not a memory guarantee.",
         visibility:"Blend restored details into the swapped face. Zero skips restoration.",
         color:"Match the swapped face to the original lighting and colors.",
         texture:"Bring back fine texture from the original face. High values may also bring back noise.",
@@ -440,11 +478,11 @@ function mountSwap(node){
     };
     const groups={
         "Face Detection":[["detection_mode","Detection Mode","Adaptive",["Legacy","Adaptive","Enhanced"]],["detection_sensitivity","Detection Sensitivity",.55],["crop_margin","Crop Margin",.45],["refinement","Landmark Refinement",.65],["lock_threshold","Face Lock Threshold",.4],["tracking","Optical Flow Tracking",false]],
-        "Face Detail & Color":[["boost","Pixel Boost",128,[128,256,384,512]],["restore","Face Restoration","Off",["Off","Adaptive","GFPGAN","CodeFormer","GPEN 512","GPEN 1024"]],["visibility","Restoration Strength",.4],["color","Color Match",0],["texture","Original Texture",0]],
+        "Face Detail & Color":[["boost","Pixel Boost",128,[128,256,384,512]],["restore","Face Restoration","Off",["Off","Adaptive","GFPGAN","CodeFormer","GPEN 512","GPEN 1024"]],["visibility","Restoration Strength",.4],["min_span","Minimum Eye Distance (px)",36,null,160,1],["sharpness","Sharpness Threshold",180,null,1000,5],["color","Color Match",0],["texture","Original Texture",0]],
         "Expression & Blending":[["mouth","Keep Mouth Interior",.95],["eyes","Keep Eye Detail",.34],["opacity","Swap Opacity",1],["erode","Mask Erosion (px)",0,null,8,1],["feather","Mask Feather (px)",0,null,12,.5]],
         "Stability & Protection":[["dual","Dual Face Parsing",true],["smart_dual","Smart Dual Parsing",false],["protection","Mouth Protection","Adaptive",["Normal","Adaptive","Preserve Original"]],["margin","Mouth Margin (px)",5,null,20,1],["sensitivity","Occlusion Sensitivity",.75],["soft","Soft Segmentation",true],["edge","Edge Softness (px)",4,null,16,1],["temporal","Temporal Mask",true],["history","Temporal Strength",.55,null,.95,.05]],
-        "Performance":[["cache","Cache Analysis",true],["nvdec","NVIDIA Video Decode",false],["adaptive","Limit by Free VRAM",true]],
-        "True Batch · Hardware":[["gpu_masks","GPU Mask Processing",true],["gpu_mesh","GPU Expression Mesh",false],["lp_limit","LivePortrait Batch Limit",2,[1,2,3,4]]]
+        "Performance":[["cache","Cache Analysis",true],["nvdec","NVIDIA Video Decode",false],["adaptive","Limit by Free VRAM",true],["reserve","VRAM Reserve (MiB)",2048,null,6144,256]],
+        "True Batch · Hardware":[["direct","Single Paste",false],["restore_io","CUDA Restoration I/O",true],["gpu_masks","GPU Mask Processing",true],["gpu_mesh","GPU Expression Mesh",false],["lp_limit","LivePortrait Batch Limit",2,[1,2,3,4]]]
     };
     for(const [title,items] of Object.entries(groups)){
         const details=el("details");details.append(el("summary",title));scroll.append(details);
@@ -454,6 +492,7 @@ function mountSwap(node){
             line.title=stabilityPreset.title;details.append(line);
         }
         for(const [key,label,def,values,max,step] of items){
+            defaults[key]=def;
             const toggle=typeof def==="boolean",value=el("label");
             const field=values?selectBox(values,()=>{}):input(toggle?"checkbox":"range",def,0,max||1,step||.05);
             const line=row(el("span",label),field,value);
@@ -465,10 +504,8 @@ function mountSwap(node){
             };
             field.oninput=field.onchange=()=>{
                 const v=toggle?field.checked:typeof def==="number"?+field.value:field.value;
-                const change={[key]:v};
-                if(["boost","restore","color","texture"].includes(key))change.preset=preset.value="Custom";
-                if(["gpu_masks","gpu_mesh","lp_limit"].includes(key))change.tuned=null;
-                update(node,change);fields[key]();
+                if(cfg(node)[key]!==v)custom({[key]:v});
+                fields[key]();
             };
             details.append(line);
         }
@@ -486,6 +523,7 @@ function mountSwap(node){
     [...batch.querySelectorAll("button")].forEach((b,i)=>b.title=["List the images in the ComfyUI input folder.","Queue a separate job for each selected reference.","Clear the completed-job history without deleting files."][i]);
     scroll.append(batch);
     const sync=()=>{
+        checkPreset();
         processing.value=cfg(node).processing||"Legacy";
         stabilityPreset.value=cfg(node).stability||"Balanced";
         preset.value=cfg(node).preset||"Custom";Object.values(fields).forEach(f=>f());
@@ -510,7 +548,7 @@ function mountSwap(node){
         benchmarkInfo.textContent=(d.best?"Applied ":"Testing ")+r.processing+" × "+r.batch_size+" · "+r.fps+" FPS";
         if(d.best){
             benchmarkInfo.title=d.trials.map(t=>t.processing+" × "+t.batch_size+" · "+t.fps+" FPS").join("\n");
-            update(node,{processing:r.processing,tuned:d.key,gpu_masks:r.gpu_masks??true,gpu_mesh:r.gpu_mesh??false,lp_limit:r.lp_limit??2});
+            update(node,{preset:"Custom",processing:r.processing,tuned:d.key,gpu_masks:r.gpu_masks??true,gpu_mesh:r.gpu_mesh??false,lp_limit:r.lp_limit??2});
             set(node,"parallel_frames",r.batch_size);sync();
         }
     };
@@ -684,7 +722,7 @@ function comparison(node,box,status,player){
         status.title=status.textContent=name||("Preview · "+offset.toFixed(3)+" s · "+current.frames+" frames");
         const perf=current.stats||{};
         diagnostics={benchmark:current.benchmark_report,render:perf,frames:current.frames,faces:current.hits,
-            settings:Object.fromEntries(["detection_mode","detection_sensitivity","crop_margin","refinement","lock_threshold","expression_mode","expression_strength","occlusion","boost","restore","dual","smart_dual","tracking","temporal","cache","hardware_decode","rate"].map(k=>[k,current[k]]))};
+            settings:Object.fromEntries(["preset","processing","parallel_frames","direct","detection_mode","detection_sensitivity","crop_margin","refinement","lock_threshold","expression_mode","expression_strength","occlusion","boost","restore","visibility","min_span","sharpness","restore_io","color","texture","dual","smart_dual","protection","margin","sensitivity","soft","edge","tracking","temporal","history","opacity","mouth","eyes","erode","feather","adaptive","reserve","lp_limit","gpu_masks","gpu_mesh","cache","hardware_decode","rate"].map(k=>[k,current[k]]))};
         download.disabled=false;
         const test=current.benchmark_report;
         const summary=test?"Processing "+test.best.fps+" FPS · End-to-end "+(test.end_to_end?.render_fps??"–")+" FPS":
@@ -990,7 +1028,7 @@ if(standalone){
         try{
             const panel=mount(node,type);
             if(panel)instances.set(node,panel);
-        }catch(error){console.error("[RV Studio 1.7.0]",type,error);}
+        }catch(error){console.error("[RV Studio 1.8.0]",type,error);}
     }
     app.registerExtension({
         name:"RVStudio.Studio130",
@@ -999,5 +1037,5 @@ if(standalone){
         afterConfigureGraph(){for(const node of app.graph?._nodes||[])attach(node,true);},
         setup(){for(const node of app.graph?._nodes||[])attach(node);}
     });
-    console.info("[RV Studio 1.7.0] Gallery extension loaded");
+    console.info("[RV Studio 1.8.0] Gallery extension loaded");
 }

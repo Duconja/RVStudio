@@ -92,6 +92,53 @@ def main(tmp):
     parser.opt = settings({"soft": False})
     assert parser.parse(crop, True)[180, 128] == 1
 
+    from rv_test.expressions import BasicMasks
+    from rv_test.engine import paste
+
+    basic = BasicMasks(settings({"edge": 0}))
+    assert basic.net is None and basic.xseg is None
+    original = np.zeros((256, 256, 3), np.uint8)
+    for size in (128, 256, 384, 512):
+        frame, found, _ = paste(
+            original.copy(),
+            np.full((size, size, 3), 180, np.uint8),
+            np.eye(2, 3),
+            None,
+            basic.planes[0],
+            clear,
+            {},
+            direct=True,
+        )
+        assert found and frame[128, 128, 0] == 180 and not frame[0, 0].any()
+    parser.device = None
+    parser.kernel = np.ones((3, 3), np.uint8)
+    parser.keep = [11]
+    parser.opt = settings({})
+    stats = performance.Stats()
+    cache = performance.Cache("planes-test", stats, True)
+    calls = []
+
+    def net(x):
+        calls.append(len(x))
+        return [np.repeat(probs, len(x), axis=0)]
+
+    parser.net = SimpleNamespace(run=net)
+    parser.xseg = SimpleNamespace(
+        run=lambda x: [np.full((len(x), 256, 256), 0.72, np.float32)]
+    )
+    runner = SimpleNamespace(map=lambda name, items, fn: fn(items))
+    first, generated = parser.analyze(cache, [crop], runner, [255 - crop])
+    parser.opt.update(edge=8, sensitivity=0.25)
+    second, again = parser.analyze(cache, [crop], runner, [255 - crop])
+    assert (
+        calls == [2]
+        and stats.counts["xseg_hits"] == 1
+        and stats.counts["lips_hits"] == 1
+    )
+    np.testing.assert_array_equal(generated[0], again[0])
+    assert not np.array_equal(first[0][0], second[0][0])
+    cache.close()
+
     seen = []
 
     def worker(value):
@@ -224,6 +271,21 @@ def main(tmp):
         if mode == "frame":
             assert path.suffix == ".png" and not list(temp.glob("*.mp4"))
             assert "encoder_start" not in stats["counts"]
+            for suffix in (
+                "mask",
+                "occ",
+                "overlay",
+                "detection",
+                "alignment",
+                "landmarks",
+                "confidence",
+            ):
+                view = path.with_name(
+                    path.name.replace("_frame.png", "_" + suffix + ".png")
+                )
+                assert not view.exists()
+                pipeline.preview_view(view)
+                assert view.exists()
             for suffix in ("source", "mask", "occ", "overlay", "frame"):
                 assert path.with_name(
                     path.name.replace("_frame.png", "_" + suffix + ".png")

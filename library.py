@@ -160,7 +160,12 @@ async def library(request):
                 key,
             ):
                 raise web.HTTPNotFound()
-            return web.FileResponse(Path(folder_paths.get_temp_directory()) / key)
+            target=Path(folder_paths.get_temp_directory()) / key
+            if target.suffix==".png" and not target.exists():
+                from .pipeline import preview_view
+                async with slots:
+                    await asyncio.to_thread(preview_view,target)
+            return web.FileResponse(target)
         if op == "list":
             return web.json_response(await asyncio.to_thread(files, key))
         path = resolve(key, True)

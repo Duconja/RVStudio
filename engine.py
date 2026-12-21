@@ -2,7 +2,7 @@
 
 import os
 from contextlib import nullcontext
-from .detection import Refiner, DEFAULTS, configure
+from .detection import Refiner, DEFAULTS, configure, aligned_mesh
 from .quality import Restore, boost, finish
 from .performance import Cache, Track, Stats
 import sys
@@ -15,7 +15,7 @@ import folder_paths
 from .paths import find_reactor
 
 
-from .expressions import Masks, Balanced
+from .expressions import Masks, Balanced, BasicMasks, sessions
 from .stability import settings, mouth_guard, History
 
 
@@ -47,7 +47,13 @@ def composite(
     if method is not None and strength > 0:
         base = cv2.warpAffine(swapped, matrix, (256, 256))
         with stats.stage("expression"):
-            adapted = method(original, base, strength)
+            adapted = (
+                method.batch(
+                    [original], [base], strength, None, [aligned_mesh(face.kps, matrix)]
+                )[0]
+                if isinstance(method, Balanced)
+                else method(original, base, strength)
+            )
         delta = adapted.astype(np.float32) - base
         if not isinstance(method, Balanced):
             delta *= min(1.0, strength * 1.25)
@@ -90,28 +96,50 @@ def blend(
     stats,
     opt,
     history,
+    direct=False,
 ):
     alpha, inner, eyes, visible, lips = parsed
-    support = alpha.copy()
+    if (
+        history is None
+        and delta is None
+        and opt["protection"] == "Normal"
+        and not cfg.get("erode")
+        and not cfg.get("feather")
+    ):
+        # All parser variants already include the visibility cap.
+        opacity = float(cfg.get("opacity", 1))
+        return paste(
+            frame,
+            swapped,
+            matrix,
+            None,
+            alpha if opacity == 1 else alpha * opacity,
+            visible,
+            cfg,
+            stats,
+            direct,
+        )
+    support = alpha
     erode = int(cfg.get("erode", 0))
     if erode:
         alpha = cv2.erode(alpha, np.ones((erode * 2 + 1,) * 2, np.uint8))
     feather = float(cfg.get("feather", 0))
     if feather:
         alpha = np.minimum(visible, cv2.GaussianBlur(alpha, (0, 0), feather))
-    alpha = np.minimum(alpha, np.clip(support * 3, 0, 1))
+    bound = np.minimum(visible, np.minimum(1, support * 3))
+    alpha = np.minimum(alpha, bound)
     if delta is not None:
         alpha *= 1 - np.clip(
             strength * (cfg.get("mouth", 0.95) * inner + cfg.get("eyes", 0.34) * eyes),
             0,
             1,
         )
-    aligned = cv2.transform(face.kps[None], matrix)[0]
-    guard = mouth_guard(
-        lips, generated, np.minimum(visible, np.minimum(1, support * 3)), aligned, opt
-    )
-    cap = np.minimum(np.minimum(visible, 1 - guard), np.clip(support * 3, 0, 1))
-    alpha *= 1 - guard
+    cap = bound
+    if opt["protection"] != "Normal":
+        aligned = cv2.transform(face.kps[None], matrix)[0]
+        guard = mouth_guard(lips, generated, bound, aligned, opt)
+        cap = np.minimum(bound, 1 - guard)
+        alpha *= 1 - guard
 
     def finalize():
         a = alpha
@@ -119,12 +147,12 @@ def blend(
             with stats.stage("temporal"):
                 a = history.apply(original, face.kps, alpha, cap)
         a = np.minimum(a, cap) * float(cfg.get("opacity", 1))
-        return paste(frame, swapped, matrix, delta, a, visible, cfg, stats)
+        return paste(frame, swapped, matrix, delta, a, visible, cfg, stats, direct)
 
     return finalize if history is not None else finalize()
 
 
-def paste(frame, swapped, matrix, delta, alpha, visible, cfg, stats=None):
+def paste(frame, swapped, matrix, delta, alpha, visible, cfg, stats=None, direct=False):
     inv = cv2.invertAffineTransform(matrix)
     corners = cv2.transform(np.float32([[[0, 0], [256, 0], [256, 256], [0, 256]]]), inv)
     x, y, w, h = cv2.boundingRect(corners)
@@ -137,7 +165,14 @@ def paste(frame, swapped, matrix, delta, alpha, visible, cfg, stats=None):
     with stats.stage("final_warp") if stats else nullcontext():
         a = cv2.warpAffine(alpha, inv, size).clip(0, 1)
         roi = np.s_[top:bottom, left:right]
-        result = swapped[roi].astype(np.float32)
+        if direct:
+            transform = inv.copy()
+            transform[:, :2] *= 256 / swapped.shape[0]
+            result = cv2.warpAffine(
+                swapped, transform, size, borderMode=cv2.BORDER_REPLICATE
+            ).astype(np.float32)
+        else:
+            result = swapped[roi].astype(np.float32)
         if delta is not None:
             result += cv2.warpAffine(delta, inv, size)
     result = finish(frame[roi], result, a, cfg, stats)
@@ -164,6 +199,54 @@ def paste(frame, swapped, matrix, delta, alpha, visible, cfg, stats=None):
 
 def largest(faces):
     return max(faces, key=lambda f: np.prod(f.bbox[2:4] - f.bbox[:2]), default=None)
+
+
+_active = None
+
+
+def release_inactive(cfg, mode, occlusion, restore):
+    global _active
+    import torch
+
+    if not torch.cuda.is_available():
+        return
+    import gc
+    from .accelerator import dynamic_session
+
+    current = {
+        "restore": restore if restore != "Off" else None,
+        "bisenet": True if occlusion != "Basic" else None,
+        "xseg": True if occlusion == "Hybrid" else None,
+        "mesh": (
+            "gpu"
+            if mode == "Balanced"
+            and cfg.get("gpu_mesh")
+            and cfg.get("processing") == "True Batch"
+            else "cpu"
+        )
+        if mode == "Balanced"
+        or (cfg["detection_mode"] != "Legacy" and cfg["refinement"])
+        else None,
+        "portrait": mode == "LivePortrait",
+        "batch": cfg.get("processing") == "True Batch",
+    }
+    low = torch.cuda.mem_get_info()[0] < cfg.get("reserve", 2048) * 1048576
+    if low or current != _active:
+        portrait = sys.modules.get(__package__ + ".portrait")
+        if portrait and (low or mode != "LivePortrait"):
+            portrait.cached.cache_clear()
+        if low or cfg.get("processing") != "True Batch":
+            dynamic_session.cache_clear()
+        for role, pool in sessions.items():
+            if (
+                low
+                or current[role] is None
+                or (_active and _active[role] != current[role])
+            ):
+                pool.cache_clear()
+        gc.collect()
+        torch.cuda.empty_cache()
+        _active = current
 
 
 def prepare(
@@ -205,10 +288,12 @@ def prepare(
         raise ValueError(
             "No usable source face. Check the image or ReActor FACE_MODEL."
         )
+    configure(cfg)
+    restore_choice = cfg.get("restore", "Off") if cfg.get("visibility", 0.4) else "Off"
+    release_inactive(cfg, mode if strength else "Off", occlusion, restore_choice)
     swapper = reactor.getFaceSwapModel(str(weights))
     analysis = reactor.getAnalysisModel()
     detector = getattr(analysis, "models", {}).get("detection")
-    configure(cfg)
     native = detector is not None and detector.__class__.__module__.startswith(
         "reactor_core"
     )
@@ -231,8 +316,14 @@ def prepare(
     print(f"[RV] Expression {mode} | strength {strength} | occlusion {occlusion}")
     opt = settings(cfg)
     batch = cfg.get("processing") == "True Batch"
-    masks = Masks(
-        root, occlusion == "Hybrid", opt, batch and cfg.get("gpu_masks", True)
+    if occlusion == "Basic":
+        opt["dual"] = False
+    masks = (
+        BasicMasks(opt)
+        if occlusion == "Basic"
+        else Masks(
+            root, occlusion == "Hybrid", opt, batch and cfg.get("gpu_masks", True)
+        )
     )
     history = History(opt["history"]) if opt["temporal"] and opt["history"] else None
     print("[RV] Mask protection", opt)
@@ -251,16 +342,20 @@ def prepare(
     serial = any("Dml" in str(p) or "Tensorrt" in str(p) for p in providers)
     print("[RV] ReActor providers:", providers)
 
-    restore = Restore(root, cfg.get("restore", "Off"))
+    restore = Restore(root, restore_choice, cfg)
     factor = int(cfg.get("boost", 128))
     # Swapped lip masks use a separate key based on the actual corrected crop.
     det_files = sorted((root / "insightface" / "models" / "buffalo_l").glob("*.onnx"))
     version = [(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in det_files]
     cache = Cache(
-        f"RV16|{masks.device}|{opt['soft']}|{opt['edge']}|{opt['sensitivity']}|{version}|{masks.version}|{masks.standard}|{occlusion}|{type(detector)}",
+        f"raw180|{masks.device}|{opt['soft']}|{masks.version}|{masks.standard}",
         stats,
         cfg.get("cache", True),
     )
+
+    if isinstance(method, Balanced):
+        method.cache = cache
+        cache.mesh_scope = f"mesh180|{method.mesh.model.get_providers()}".encode()
 
     def make_mesh():
         return method if isinstance(method, Balanced) else Balanced(root, False)
@@ -270,7 +365,7 @@ def prepare(
         stats.debug_template = points
     signature = tuple(cfg[k] for k in DEFAULTS)
     cache.detection_scope = (
-        f"det170|{signature}|{version}|{type(detector)}|{providers}".encode()
+        f"det180|{signature}|{version}|{type(detector)}|{providers}".encode()
     )
 
     def provider(model):
@@ -284,8 +379,9 @@ def prepare(
     stats.providers.update(
         detector=provider(detector),
         swap=provider(swapper),
-        bisenet=masks.net.model.get_providers(),
     )
+    if masks.net:
+        stats.providers["bisenet"] = masks.net.model.get_providers()
     if masks.xseg:
         stats.providers["xseg"] = masks.xseg.model.get_providers()
     stats.flags["restore_model"] = restore.model_name
@@ -352,13 +448,7 @@ def prepare(
             return refiner.unpack(img, data)
 
     def cached_masks(crop):
-        def calculate():
-            return np.rint(np.stack(masks(crop)) * 255).astype(np.uint8).tobytes()
-
-        data = cache.get("mask", crop, calculate)
-        return (
-            np.frombuffer(data, np.uint8).reshape(5, 256, 256).astype(np.float32) / 255
-        )
+        return masks.analyze(cache, [crop])[0][0]
 
     def parse_lips(candidate):
         def calculate():
@@ -390,7 +480,7 @@ def prepare(
                     result = run()
             else:
                 result = run()
-        if cfg.get("restore", "Off") != "Off":
+        if restore_choice != "Off":
             with stats.stage("restore"):
                 result = restore(result, kps, cfg.get("visibility", 0.4), stats)
         with stats.stage("composite_inclusive"):
@@ -428,7 +518,7 @@ def prepare(
 
             if (
                 torch.cuda.is_available()
-                and torch.cuda.mem_get_info()[0] < 1536 * 1048576
+                and torch.cuda.mem_get_info()[0] < cfg.get("reserve", 2048) * 1048576
             ):
                 from .portrait import cached
                 from .accelerator import dynamic_session

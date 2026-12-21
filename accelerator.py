@@ -36,17 +36,31 @@ class Batches:
         size = min(cfg["batch_size"], cfg.get("frames", 32))
         cuda = torch.cuda.is_available()
         free = torch.cuda.mem_get_info()[0] // 1048576 if cuda else 0
-        budget = max(1, free - 1536) if cfg.get("adaptive", True) else 65536
+        self.reserve = cfg.get("reserve", 2048)
+        self.adaptive = cuda and cfg.get("adaptive", True)
+        budget = max(1, free - self.reserve) if self.adaptive else 65536
+        self.costs = {
+            "swap": 200,
+            "parse": 480,
+            "mesh": 128,
+            "portrait": 1600,
+            "restore": 3600 if cfg.get("restore") == "GPEN 1024" else 1800,
+            "xseg": 280,
+        }
+        if hasattr(stats, "flags"):
+            stats.flags["reserve_mib"] = self.reserve if self.adaptive else 0
         self.limits = cfg["model_limits"] = {
             "swap": min(
                 32,
                 size * (cfg.get("boost", 128) // 128) ** 2,
                 max(1, budget // 200) if cuda else 16,
             ),
-            "parse": min(size, 8, max(1, budget // 480) if cuda else 4),
+            "parse": min(2 * size, 8, max(1, budget // 480) if cuda else 4),
             "xseg": min(size, 8, max(1, budget // 280) if cuda else 4),
             "mesh": min(2 * size, 16),
-            "restore": min(size, 2, max(1, free // 1800) if cuda else 2),
+            "restore": min(
+                size, 2, max(1, budget // self.costs["restore"]) if cuda else 2
+            ),
             "portrait": min(
                 size,
                 min(4, max(1, int(cfg.get("lp_limit", 2)))),
@@ -60,6 +74,14 @@ class Batches:
 
     def map(self, name, items, run):
         out = []
+        if self.adaptive and len(items) > 1 and self.limits[name] > 1:
+            import torch
+
+            budget = torch.cuda.mem_get_info()[0] // 1048576 - self.reserve
+            limit = max(1, budget // self.costs[name])
+            if limit < self.limits[name]:
+                self.limits[name] = limit
+                self.stats.counts[name + "_vram_reductions"] += 1
         while len(out) < len(items):
             part = items[len(out) : len(out) + self.limits[name]]
             try:

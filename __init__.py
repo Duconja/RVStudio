@@ -14,7 +14,7 @@ from server import PromptServer
 
 WEB_DIRECTORY = "./web130"
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
-print("[RV Studio 1.7.0] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
+print("[RV Studio 1.8.0] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
 
 
 class Load:
@@ -58,7 +58,7 @@ class Swap:
             "parallel_frames": ("INT", {"default":2, "min":1, "max":32, "tooltip":"Batch size in True Batch, workers in Legacy (up to 8)"}),
             "expression_mode": (["Balanced","LivePortrait","Off"],{"tooltip":"Balanced uses facial landmarks. LivePortrait transfers motion with a neural model and needs more VRAM. Off skips expression transfer."}),
             "expression_strength": ("FLOAT", {"default":.8,"min":0.,"max":1.,"step":.05,"tooltip":"How closely to follow the original expression. Zero disables expression transfer."}),
-            "occlusion": (["Hybrid","BiSeNet"],{"tooltip":"Hybrid adds XSeg to protect objects in front of the face. BiSeNet uses semantic face parsing alone."})},
+            "occlusion": (["Hybrid","BiSeNet","Basic"],{"tooltip":"Hybrid adds XSeg to protect objects in front of the face. BiSeNet uses semantic face parsing alone. Basic uses a fixed feathered ellipse without object protection."})},
             "optional": {"source_image": ("IMAGE",{"tooltip":"Reference image used to extract the source identity."}), "face_model": ("FACE_MODEL",{"tooltip":"ReActor identity. Takes precedence over the reference image."}),
                 "options":("STRING",{"default":"{}"})},
             "hidden":{"unique_id":"UNIQUE_ID","prompt":"PROMPT"}}
@@ -73,6 +73,7 @@ class Swap:
         from .library import options as parse
         from .performance import Stats
         cfg=parse(options)
+        cfg["reserve"]=min(6144,max(0,int(cfg.get("reserve",2048))))
         from .detection import configure
         configure(cfg)
         cfg["lock_threshold"]=min(1,max(0,float(cfg.get("lock_threshold",.4))))
@@ -106,7 +107,7 @@ class Swap:
         if not batch and cfg.get("adaptive",True) and torch.cuda.is_available():
             free,_=torch.cuda.mem_get_info()
             allowance=1500 if expression_mode=="LivePortrait" else 640
-            parallel_frames=max(1,min(parallel_frames,int((free/1048576-1500)/allowance)))
+            parallel_frames=max(1,min(parallel_frames,int((free/1048576-cfg.get("reserve",2048))/allowance)))
         cfg["requested_workers"]=requested
         cfg["batch_size"]=parallel_frames
         stats=Stats()

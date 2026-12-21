@@ -71,6 +71,40 @@ class TestGroups(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_pixels(pred, ref, 255, flags, "swap")
 
+    def test_adaptive_limits(self):
+        from unittest.mock import patch
+
+        free = [3900 * 1048576, 12000 * 1048576]
+        with (
+            patch("torch.cuda.is_available", return_value=True),
+            patch("torch.cuda.mem_get_info", return_value=free),
+        ):
+            runner = Batches(dict(batch_size=8, reserve=2048, lp_limit=4), self.stats)
+            self.assertEqual(runner.limits["portrait"], 1)
+            self.assertEqual(runner.limits["restore"], 1)
+            free[0] = 2100 * 1048576
+            calls = []
+
+            def run(group):
+                calls.append(len(group))
+                return group
+
+            runner.map("parse", [1, 2], run)
+            self.assertEqual(calls, [1, 1])
+
+    def test_adaptive_restore(self):
+        with tempfile.TemporaryDirectory() as folder:
+            restore = Restore(Path(folder), "Adaptive", dict(min_span=36, sharpness=1))
+            img = np.random.default_rng(10).integers(
+                0, 256, (256, 256, 3), dtype=np.uint8
+            )
+            points = np.float32(
+                [[90, 100], [166, 100], [128, 135], [99, 184], [157, 184]]
+            )
+            self.assertIsNone(restore.prepare(img, points, points * 0.25))
+            self.assertIsNone(restore.prepare(img, points))
+            self.assertIsNotNone(restore.prepare(np.zeros_like(img), points))
+
     def test_restore(self):
         self.stats.flags = {}
         inp = SimpleNamespace(name="image", shape=[None, 3, 128, 128])

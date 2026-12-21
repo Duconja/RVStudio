@@ -1,4 +1,4 @@
-# RV Studio 1.7.0 for ComfyUI
+# RV Studio 1.8.0 for ComfyUI
 
 Five ComfyUI nodes for ReActor video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
@@ -83,11 +83,31 @@ Supported formats include PNG, JPEG, WebP, GIF, BMP and AVIF, depending on brows
 | Off | Uses the ReActor result with the selected mask. |
 | Expression strength | 0 disables correction. Higher values transfer more expression and preserve more detail inside the mouth and around the eyes. Lower it if too much of the original identity returns. |
 | Hybrid | Combines BiSeNet facial regions with XSeg visibility to reduce changes to objects covering the face. |
+| Basic | Uses a fixed feathered ellipse. No semantic parsing, object detection or lip comparison. Use it to check timing and identity on unobstructed faces. |
 | BiSeNet | Uses regional masking alone. Useful for comparisons or when XSeg is unavailable. |
 
 **Face Detail & Color** includes restoration, blending strength, color matching and texture transfer. Put compatible GFPGAN, CodeFormer or GPEN BFR 512/1024 ONNX models in `models/facerestore_models`. The node expects RGB NCHW input and output in the range −1 to 1, with an optional fidelity parameter. Adaptive skips small or sharp faces and uses local sharpening if a compatible model is missing.
 
-**Presets** range from Draft to Ultra. Quality uses four INSwapper passes per frame. Ultra uses nine passes and LivePortrait. Pixel Boost 512 uses 16 passes. Pixel Boost processes subpixel samples with the native 128 model and requires access to its ONNX session.
+### Quality presets
+
+Select a preset to reset **all processing controls**, including native widgets, hardware options and the last benchmark override. Changing a processing control switches Quality Preset to **Custom** and keeps the other values. The separate Stability Preset and its Reset button change only the protection group. Clip range, FPS, face selection, reference, preview length and export settings stay unchanged.
+
+| Setting | Draft | Fast | Balanced | Quality | Ultra |
+| --- | --- | --- | --- | --- | --- |
+| Batch size | 8 | 8 | 4 | 2 | 2 |
+| Pixel Boost | 128 | 128 | 128 | 256 | 384 |
+| Detection | Legacy | Adaptive | Adaptive | Adaptive | Enhanced |
+| Expression transfer | Off | Off | Balanced | Balanced | LivePortrait |
+| Occlusion | Basic | BiSeNet | Hybrid | Hybrid | Hybrid |
+| Dual parsing | Off | Off | Smart | Full | Full |
+| Temporal mask | Off | Off | On | On | On |
+| Restoration | Off | Off | Off | Adaptive | Adaptive |
+| Color match | 0 | 0.30 | 0.45 | 0.50 | 0.70 |
+| Original texture | 0 | 0 | 0.15 | 0.25 | 0.40 |
+
+All five use True Batch, Single Paste, analysis caching, adaptive limits with 2048 MiB headroom and expression strength 0.8 when enabled. Ultra limits LivePortrait to one face per call. Draft disables mouth protection and soft parsing. Use Hybrid for hands, food or other objects crossing the face. Fast and Balanced can still use the detection mesh on uncertain faces.
+
+The example starts on Balanced. Loading older workflows preserves saved settings and shows Custom when they differ from a complete profile. Re-select a preset to opt in. Pixel Boost uses 1, 4, 9 or 16 native INSwapper tiles at 128, 256, 384 or 512 and requires access to the ONNX session.
 
 **Expression & Blending** controls adjust mouth and eye preservation, opacity, erosion and feathering. In Preview Frame, select Swapped, Original, Mask, Overlay or Occlusion. Occlusion shows XSeg obstacles inside the aligned face region and requires Hybrid mode.
 
@@ -95,7 +115,7 @@ To inspect the first processed frame separately, connect `first_mask` to **Conve
 
 ### Face Detection
 
-Detection Mode is independent of Processing Mode and both presets. Existing workflows without detection settings start in **Adaptive**. Choose **Legacy** under Face Detection to restore the previous detector behavior. Hover over each setting for help.
+Quality presets set Detection Mode. You can adjust it independently afterwards. Existing workflows without detection settings start in **Adaptive**. Choose **Legacy** under Face Detection to restore the previous detector behavior. Hover over each setting for help.
 
 | Detection Mode | When it checks the original-resolution crop |
 | --- | --- |
@@ -103,14 +123,14 @@ Detection Mode is independent of Processing Mode and both presets. Existing work
 | Adaptive | Checks a detected face when the score is low or its five landmarks have unusual geometry. |
 | Enhanced | Checks every detected face and bypasses optional optical flow tracking. Cached results can still be reused. |
 
-Start with Detection Sensitivity 0.55, Crop Margin 45% on each side and Landmark Refinement 0.65. Increase sensitivity to check more frames. Set refinement to zero to compare crop detection alone. The mesh uses the existing MediaPipe ONNX asset. It may download on first use, including a diagnostic frame preview. If it is unavailable the detector points are retained. Balanced expression transfer still requires its usual mesh model.
+Start with Detection Sensitivity 0.55, Crop Margin 45% on each side and Landmark Refinement 0.65. Increase sensitivity to check more frames. Set refinement to zero to compare crop detection alone. The mesh uses the existing MediaPipe ONNX asset. It may download on first use, when detection needs refinement. If it is unavailable the detector points are retained. Balanced expression transfer still requires its usual mesh model.
 
 The crop check requires overlap with the selected face and nearby keypoints. Unreliable mesh points keep their detector locations. Face Lock Threshold applies only to locked identities. The optional tracking switch is off by default. The two new modes have no multi-scale search or tracking recovery. If initial detection fails, the frame passes through unchanged.
 
 Pause on a difficult angle and select **Preview Frame**. In **Preview & Save** compare these views.
 
 - **Detection** marks the initial points in orange and selected points in green.
-- **Landmarks** shows the mesh or the five points when the mesh is disabled or unavailable.
+- **Landmarks** shows the mesh used for detection or the five points if no detection mesh ran. Preview diagnostics are generated on demand from temporary frame data.
 - **Alignment** shows the aligned input before Pixel Boost tiling.
 - **Confidence** shows the selected detector score when available, the initial geometry risk estimate and the selected method. Risk is a heuristic, not a measured head angle.
 
@@ -128,7 +148,16 @@ The example selects **True Batch** and **Batch Size 4**. Existing 1.5 workflows 
 - Memory heuristics cap individual stages. Recoverable allocation failures retry smaller groups before any temporal changes are committed. A single item can still exceed available memory. Reduce Batch Size or switch to Legacy if necessary.
 - **Smart dual parsing** in True Batch skips some secondary lip checks based on mouth opening, visibility and image differences, with periodic checks. This optional shortcut can miss displaced lips. Keep full parsing for challenging occlusions.
 
-### Checking batch execution in 1.6.2
+### Performance controls in 1.8
+
+- **Single Paste** processes the aligned face and composites the result once with compatible True Batch models. Disable it to compare classic blending. Crop interpolation and edges can differ. Legacy and wrapper-only swap models use classic compositing.
+- **Adaptive restoration** checks the eye distance in source pixels before aligning for restoration. It then measures Laplacian variance in a small face crop at 128 px. Raise the sharpness threshold to restore more faces. Zero disables either check. Restoration strength zero skips model loading.
+- **CUDA Restoration I/O** transfers byte crops for compatible single-input, fixed batch-one float models. Other models use the standard ONNX path. Static restoration graphs keep their native batch limit.
+- **VRAM Reserve** sets a scheduling target. The node checks available memory as inference progresses and can shrink individual batches. Switching models releases inactive CUDA session caches. A single model can still run out of memory.
+- **Cache Analysis** stores original parsing, visibility, generated lips and landmarks separately. Tuning edge softness or sensitivity reuses compatible model results. Full dual parsing groups original and generated crops when possible. Smart mode checks originals first.
+- **Preview Frame** saves the original, result and a temporary NPZ sidecar. The other seven PNGs are created when selected. Keep the sidecar with the preview until finished.
+
+### Checking batch execution
 
 Check `batch_histogram.swap` for the number of tiles per successful call. A `frame_group` of four can still produce four calls of one tile each. The first swap check uses a face crop and its rotation when distinguishable, otherwise two synthetic probes. No probe images are logged. Each output must be finite and match its reference shape. Per sample, absolute error in 8-bit levels must stay within 0.15 on average, 1 at the 99th percentile and 2 at the maximum. Failure returns to single calls.
 

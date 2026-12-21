@@ -18,7 +18,7 @@ def profile(cfg, mode, mask):
 
     gpu = torch.cuda.get_device_name() if torch.cuda.is_available() else "cpu"
     params = [
-        "170",
+        "180",
         gpu,
         torch.__version__,
         onnxruntime.__version__,
@@ -40,6 +40,13 @@ def profile(cfg, mode, mask):
                 "temporal",
                 "tracking",
                 "smart_dual",
+                "direct",
+                "reserve",
+                "restore_io",
+                "sharpness",
+                "min_span",
+                "visibility",
+                "adaptive",
             )
         ],
     ]

@@ -105,6 +105,8 @@ class BatchEngine:
                 "[RV] ReActor wrapper only, single swaps, other models remain grouped"
             )
             self.runner.limits["swap"] = 1
+        self.direct = bool(self.swap and cfg.get("direct", False))
+        self.stats.flags["single_paste"] = self.direct
         self.index = self.grace = 0
 
     def prepare(self, frames):
@@ -123,10 +125,20 @@ class BatchEngine:
                     return m
 
                 r.m = matrix(2)
-                r.sm = r.m if self.size == 256 else matrix(self.size // 128)
+                r.sm = (
+                    r.m
+                    if self.size == 256 or r.m is None
+                    else r.m * (self.size / 256)
+                    if self.direct
+                    else matrix(self.size // 128)
+                )
                 if any(m is None or not np.isfinite(m).all() for m in (r.m, r.sm)):
                     continue
-                r.original = cv2.warpAffine(image, r.m, (256, 256))
+                r.original = (
+                    cv2.warpAffine(image, r.m, (256, 256))
+                    if self.size == 256 or self.masks.net or self.method or self.history
+                    else None
+                )
                 r.crop = (
                     r.original
                     if self.size == 256
@@ -161,6 +173,10 @@ class BatchEngine:
                 faces = self.swap.swap([r.crop for r in active], self.size // 128)
                 with self.stats.stage("swap_paste"):
                     for r, face in zip(active, faces):
+                        if self.direct:
+                            r.swapped = face
+                            r.local = cv2.transform(r.kps[None], r.sm)[0]
+                            continue
                         r.swapped = back(
                             r.frame, face, r.sm, self.size > 128, self.stats
                         )
@@ -178,36 +194,54 @@ class BatchEngine:
                         )
                     else:
                         r.swapped = self.model.get(r.frame.copy(), r, self.identity)
-        if self.cfg.get("restore", "Off") != "Off":
+        if self.cfg.get("restore", "Off") != "Off" and self.cfg.get("visibility", 0.4):
             with self.stats.stage("restore"):
                 restored = self.restore.many(
                     [r.swapped for r in active],
-                    [r.kps for r in active],
+                    [r.local if self.direct else r.kps for r in active],
                     self.cfg.get("visibility", 0.4),
                     self.runner,
                     self.stats,
+                    source_points=[r.kps for r in active],
                 )
                 for r, image in zip(active, restored):
                     r.swapped = image
         originals = [r.original for r in active]
 
-        def parse(items):
-            return self.masks.many(items, self.runner)
-
-        with self.stats.stage("mask"):
-            parsed = self.cache.many("mask", originals, parse, (5, 256, 256))
-            self.stats.flags["gpu_mask_reduction"] = bool(self.masks.device)
         dual = self.masks.opt["dual"] and self.masks.opt["protection"] != "Normal"
-        for r, p in zip(active, parsed):
-            r.parsed = p
+        joint = dual and not self.cfg.get("smart_dual", False)
+        for r in active:
             r.delta = None
-            r.generated = p[-1]
             if self.method or dual:
-                r.candidate = cv2.warpAffine(r.swapped, r.m, (256, 256))
+                if self.direct:
+                    r.candidate = (
+                        r.swapped
+                        if self.size == 256
+                        else cv2.resize(
+                            r.swapped,
+                            (256, 256),
+                            interpolation=cv2.INTER_AREA
+                            if self.size > 256
+                            else cv2.INTER_LINEAR,
+                        )
+                    )
+                else:
+                    r.candidate = cv2.warpAffine(r.swapped, r.m, (256, 256))
         if self.method:
+            from .detection import aligned_mesh
+
             with self.stats.stage("expression"):
+                extra = (
+                    {"known": [aligned_mesh(r.kps, r.m) for r in active]}
+                    if isinstance(self.method, Balanced)
+                    else {}
+                )
                 adapted = self.method.batch(
-                    originals, [r.candidate for r in active], self.strength, self.runner
+                    originals,
+                    [r.candidate for r in active],
+                    self.strength,
+                    self.runner,
+                    **extra,
                 )
                 for r, a in zip(active, adapted):
                     r.delta = a.astype(np.float32) - r.candidate
@@ -219,7 +253,19 @@ class BatchEngine:
                         r.candidate = np.clip(r.candidate + r.delta, 0, 255).astype(
                             np.uint8
                         )
-        if dual:
+        with self.stats.stage("mask"):
+            parsed, generated = self.masks.analyze(
+                self.cache,
+                originals,
+                self.runner,
+                [r.candidate for r in active] if joint else (),
+            )
+            self.stats.flags["gpu_mask_reduction"] = bool(self.masks.device)
+            self.stats.flags["joint_parse"] = joint
+            for i, r in enumerate(active):
+                r.parsed = parsed[i]
+                r.generated = generated[i] if joint else r.parsed[-1]
+        if dual and not joint:
             required = [r for r in active if self.needs_lips(r)]
             with self.stats.stage("dual_parse"):
                 lips = self.cache.many(
@@ -253,6 +299,7 @@ class BatchEngine:
                 self.stats,
                 self.masks.opt,
                 self.history,
+                direct=self.direct,
             )
             return result() if callable(result) else result
 

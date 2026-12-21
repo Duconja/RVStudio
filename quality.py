@@ -37,7 +37,12 @@ def boost(swapper, img, face, source, points, size):
 
 
 class Restore:
-    def __init__(self, root, choice):
+    def __init__(self, root, choice, cfg=None):
+        cfg = cfg or {}
+        self.min_span = min(160, max(0, float(cfg.get("min_span", 36))))
+        self.sharpness = min(1000, max(0, float(cfg.get("sharpness", 180))))
+        self.binding = None
+        self.allow_binding = cfg.get("restore_io", True)
         name = choice.lower().replace(" ", "")
         self.auto = name == "adaptive"
         self.net = None
@@ -57,7 +62,7 @@ class Restore:
                     f.stem.lower().replace("_", "").replace("-", "").replace("bfr", "")
                 )
                 if option in stem:
-                    self.net = Network(f)
+                    self.net = Network(f, role="restore")
                     self.model_name = option
                     return
         if not self.auto:
@@ -66,9 +71,9 @@ class Restore:
             )
         print("[RV] Adaptive uses local detail enhancement. No compatible ONNX found.")
 
-    def prepare(self, frame, kps):
-        span = np.linalg.norm(kps[1] - kps[0])
-        if self.auto and span < 36:
+    def prepare(self, frame, kps, source=None):
+        source = kps if source is None else source
+        if self.auto and np.linalg.norm(source[1] - source[0]) < self.min_span:
             return None
         side = self.net.inp.shape[-1] if self.net else 512
         side = side if isinstance(side, int) else 512
@@ -84,14 +89,37 @@ class Restore:
         m, _ = cv2.estimateAffinePartial2D(np.float32(kps), points)
         if m is None:
             return None
-        crop = cv2.warpAffine(frame, m, (side, side))
-        if (
-            self.auto
-            and cv2.Laplacian(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), cv2.CV_32F).var()
-            > 180
-        ):
-            return None
-        return crop, m
+        if self.auto and self.sharpness:
+            small = cv2.warpAffine(frame, m * (128 / side), (128, 128))
+            gray = cv2.cvtColor(small[28:108, 32:96], cv2.COLOR_BGR2GRAY)
+            if cv2.Laplacian(gray, cv2.CV_32F).var() > self.sharpness:
+                return None
+        return cv2.warpAffine(frame, m, (side, side)), m
+
+    def predict_bound(self, crop):
+        from .accelerator import bound
+
+        device, transfer = self.binding
+        x = (
+            transfer.upload(crop[None], device)
+            .permute(0, 3, 1, 2)
+            .flip(1)
+            .float()
+            .contiguous()
+        )
+        x.sub_(127.5).mul_(1 / 127.5)
+        result = bound(
+            self.net.model, {self.net.inp.name: x}, self.net.outputs[0], tuple(x.shape)
+        )
+        return transfer.download(
+            result.add_(1)
+            .mul_(127.5)
+            .clamp_(0, 255)
+            .byte()
+            .flip(1)
+            .permute(0, 2, 3, 1)
+            .contiguous()
+        )
 
     def predict(self, crops):
         model = self.net.model
@@ -107,14 +135,20 @@ class Restore:
             )
         return model.run(self.net.outputs, args)[0]
 
-    def many(self, frames, points, strength, runner=None, stats=None):
+    def many(
+        self, frames, points, strength, runner=None, stats=None, source_points=None
+    ):
         if not strength:
             return frames
         out = list(frames)
         jobs = []
         with stats.stage("restore_prepare") if stats else nullcontext():
             for idx, (frame, kps) in enumerate(zip(frames, points)):
-                job = self.prepare(frame, kps)
+                job = self.prepare(
+                    frame,
+                    kps,
+                    source_points[idx] if source_points is not None else None,
+                )
                 if job is not None:
                     jobs.append((idx, *job))
         if stats:
@@ -125,8 +159,34 @@ class Restore:
         crops = [j[1] for j in jobs]
         with stats.stage("restore_infer") if stats else nullcontext():
             if self.net:
+                if (
+                    runner
+                    and self.allow_binding
+                    and self.net.inp.shape[0] == 1
+                    and len(self.net.model.get_inputs()) == 1
+                    and self.binding is None
+                ):
+                    from .accelerator import cuda_device, Transfers
+
+                    device = cuda_device(self.net.model)
+                    if (
+                        device
+                        and self.net.inp.type == "tensor(float)"
+                        and self.net.model.get_outputs()[0].type == "tensor(float)"
+                    ):
+                        self.binding = (device, Transfers())
 
                 def run(part):
+                    if self.binding and len(part) == 1:
+                        try:
+                            result = self.predict_bound(part[0])
+                            stats.flags["restore_cuda_binding"] = True
+                            return result
+                        except Exception as exc:
+                            self.binding = None
+                            self.allow_binding = False
+                            stats.flags["restore_cuda_binding"] = False
+                            stats.flags["restore_binding_error"] = str(exc)[:180]
                     if (
                         len(part) > 1
                         and not self.verified
@@ -164,7 +224,7 @@ class Restore:
                 ]
         with stats.stage("restore_paste") if stats else nullcontext():
             for (idx, crop, m), result in zip(jobs, results):
-                if self.net:
+                if self.net and result.dtype != np.uint8:
                     result = np.clip(
                         (result.transpose(1, 2, 0)[:, :, ::-1] + 1) * 127.5, 0, 255
                     ).astype(np.uint8)

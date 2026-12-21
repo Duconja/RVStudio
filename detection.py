@@ -91,6 +91,15 @@ def quality(item):
     return (score if score >= 0 else 0.75) - 0.2 * geometry(p)
 
 
+class FacePoints(np.ndarray):
+    """Only the actual detected frame carries its original-space mesh."""
+
+
+def aligned_mesh(kps, matrix):
+    xy = getattr(kps, "mesh", None)
+    return cv2.transform(xy[None], matrix)[0] if xy is not None else None
+
+
 class Refiner:
     def __init__(self, cfg, stats, points, mesh_factory):
         configure(cfg)
@@ -140,6 +149,7 @@ class Refiner:
             self.mode == "Adaptive"
             and (risk > 0.67 - 0.52 * s or (0 <= score < 0.58 + 0.38 * s))
         )
+        xy = None
         cropped = refined = False
         if retry:
             self.stats.counts["detection_checks"] += 1
@@ -186,7 +196,7 @@ class Refiner:
                             self.stats.counts["mesh_selected"] += 1
                     if self.cfg.get("preview") == "frame":
                         self.stats.debug_mesh = xy
-        # Fixed-length cache entry also reproduces the overlay on cache hits.
+        # Append the mesh for preview and expression reuse on cache hits.
         return (
             np.concatenate(
                 [
@@ -194,6 +204,7 @@ class Refiner:
                     first[0].ravel(),
                     box,
                     [score, risk, retry, cropped, refined],
+                    xy.ravel() if xy is not None else [],
                 ]
             )
             .astype(np.float32)
@@ -205,14 +216,14 @@ class Refiner:
             return None
         values = np.frombuffer(data, np.float32)
         p = values[:10].reshape(5, 2).copy()
+        if values.size == 29 + 478 * 2 and values[28]:
+            p = p.view(FacePoints)
+            p.mesh = values[29:].reshape(478, 2)
         if self.cfg.get("preview") == "frame":
-            self.stats.debug_detection = values
-            if (
-                self.mode != "Legacy"
-                and self.cfg["refinement"]
-                and not hasattr(self.stats, "debug_mesh")
-            ):
-                self.stats.debug_mesh = self.landmarks(img, p)
+            self.stats.debug_detection = values[:29]
+            self.stats.debug_mesh = (
+                values[29:].reshape(478, 2) if values.size > 29 else None
+            )
         return p
 
 

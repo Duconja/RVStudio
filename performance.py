@@ -58,12 +58,12 @@ class Stats:
         except (ImportError, RuntimeError):
             pass
 
-    def report(self, count, cfg=None, *, log=True):
-        elapsed = time.perf_counter() - self.started
+    def report(self, count, cfg=None, *, log=True, finished=None):
+        elapsed = (time.perf_counter() if finished is None else finished) - self.started
         cfg = cfg or {}
         self.sample()
         data = {
-            "version": "1.7.0",
+            "version": "1.8.0",
             "fps": round(count / max(0.00001, elapsed), 3),
             "elapsed": round(elapsed, 4),
             "frames": count,
@@ -149,25 +149,31 @@ class Cache:
         return self.store(key, compute())
 
     def many(self, kind, images, compute, shape):
-        if not self.db:
-            # Preserve the 8-bit rounding of the cache without serializing bytes.
-            values = compute(images) if images else []
-            for a in values:
-                np.clip(a, 0, 1, out=a)
-                np.rint(a * 255, out=a)
-                a /= 255
-            return values
-        entries = [self.lookup(kind, img) for img in images]
-        missing = [img for img, (_, value) in zip(images, entries) if value is None]
+        return self.planes(
+            [(kind, img, shape) for img in images],
+            lambda missing: compute([img for _, img, _ in missing]),
+        )
+
+    def planes(self, requests, compute):
+        """Batch misses across plane types, retaining only the requested channels."""
+        entries = [self.lookup(kind, img) for kind, img, _ in requests]
+        missing = [
+            request for request, (_, value) in zip(requests, entries) if value is None
+        ]
         fresh = iter(compute(missing)) if missing else iter(())
         out = []
-        for key, value in entries:
+        for (_, _, shape), (key, value) in zip(requests, entries):
             if value is None:
-                raw = np.rint(next(fresh).clip(0, 1) * 255).astype(np.uint8)
-                value = self.store(key, raw.tobytes())
-            out.append(
-                np.frombuffer(value, np.uint8).reshape(shape).astype(np.float32) / 255
-            )
+                plane = next(fresh)
+                np.clip(plane, 0, 1, out=plane)
+                np.multiply(plane, 255, out=plane)
+                np.rint(plane, out=plane)
+                if key is not None:
+                    self.store(key, plane.astype(np.uint8).tobytes())
+            else:
+                plane = np.frombuffer(value, np.uint8).reshape(shape).astype(np.float32)
+            plane /= 255
+            out.append(plane)
         return out
 
     def lookup(self, kind, img):
@@ -177,7 +183,11 @@ class Cache:
             return self.read(kind, img)
 
     def read(self, kind, img):
-        scope = self.detection_scope if kind == "detect" else self.scope
+        scope = {
+            "detect": self.detection_scope,
+            "xseg": b"xseg180",
+            "mesh": getattr(self, "mesh_scope", b"mesh180"),
+        }.get(kind, self.scope)
         h = hashlib.blake2b(
             scope + kind.encode() + str(img.shape).encode(), digest_size=20
         )

@@ -150,7 +150,7 @@
         "Balanced",
         0.8,
         "Hybrid",
-        "{\"processing\":\"True Batch\"}"
+        "{\"processing\":\"True Batch\",\"detection_mode\":\"Adaptive\",\"preset\":\"Balanced\",\"tuned\":null,\"detection_sensitivity\":0.55,\"crop_margin\":0.45,\"refinement\":0.65,\"lock_threshold\":0.4,\"tracking\":false,\"boost\":128,\"restore\":\"Off\",\"visibility\":0.4,\"min_span\":36,\"sharpness\":180,\"color\":0.45,\"texture\":0.15,\"mouth\":0.95,\"eyes\":0.34,\"opacity\":1,\"erode\":0,\"feather\":0,\"dual\":true,\"smart_dual\":true,\"protection\":\"Adaptive\",\"margin\":5,\"sensitivity\":0.75,\"soft\":true,\"edge\":4,\"temporal\":true,\"history\":0.55,\"cache\":true,\"nvdec\":false,\"adaptive\":true,\"reserve\":2048,\"direct\":true,\"restore_io\":true,\"gpu_masks\":true,\"gpu_mesh\":false,\"lp_limit\":2,\"stability\":\"Balanced\"}"
       ],
       "color": "#49345b",
       "bgcolor": "#222831"
