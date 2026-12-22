@@ -1,4 +1,4 @@
-# RV Studio 1.10.0 for ComfyUI
+# RV Studio 1.10.1 for ComfyUI
 
 Eight ComfyUI nodes for ReActor photo and video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
@@ -24,6 +24,8 @@ The video example connects Load Image and Save Image to FaceSwap. Both galleries
 For PNG files alone, connect **Load Video → Extract Video References** and run the graph. Each run creates `output/references/<clip>_<id>/original/` and a `frames.json` with zero-based frame numbers and times in seconds. The node samples the full video, independently of the video swap panel's IN and OUT controls.
 
 For automatic swaps, open the [ready-to-run workflow](examples/RVStudio-Video-References.json), select a clip and a donor photo, set **count**, then use the main **Queue** button once. The workflow connects `for_faceswap` to `original_photo` and sends `final_image` to Save Image. The `swapped_prefix` link puts the results in the same run's `swapped/` folder. Images stay in order. A frame without a usable face passes through unchanged. The optional `images_to_save` output shares the same IMAGE batch, so connecting another saver creates an extra copy on disk.
+
+**Advanced selection** is off by default. Turn it on to check the largest detected face for blur and extreme pose using ReActor landmarks. Starting at each sample, the node checks subsequent frames in order and stops at the first pass or the end of that interval. Center mode only searches the second half. If none pass, it keeps the best available candidate or the starting frame when no face is found. Check `selection` and `checked` in `frames.json` for the outcome and number of attempts. These checks are estimates. Long sections without faces can take longer to scan.
 
 **Interval start** samples 0%, 10%, …, 90% for ten pictures. **Interval center** samples 5%, 15%, …, 95%. Very short videos yield at most one picture per available frame. The extractor indexes decoded timestamps before a second pass, so long clips take time to scan. CPU buffers of 256 MiB and above use temporary files until ComfyUI releases the tensors. Allow about 2.6 GB of temporary space for 100 full 720p targets, results and masks, plus room for the PNGs.
 

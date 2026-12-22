@@ -152,6 +152,16 @@ class PhotoTests(unittest.TestCase):
                     path.parent / info["subfolder"] / info["filename"]
                 ) as png:
                     self.assertEqual(png.getpixel((0, 0)), (expected[i], 2, 3))
+        with patch.object(
+            self.rv.references, "reference_detector", return_value=lambda img: None
+        ):
+            result = node.extract(path, 2, "Interval center", True)
+            folder = (path.parent / result["result"][2]).parent.parent
+            rows = json.loads((folder / "frames.json").read_text())["frames"]
+            self.assertEqual(
+                [(r["frame_index"], r["checked"], r["selection"]) for r in rows],
+                [(25, 25, "no_face"), (75, 25, "no_face")],
+            )
         for n in (0, 101):
             with self.assertRaises(ValueError):
                 node.extract(path, n)
@@ -161,6 +171,47 @@ class PhotoTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 node.extract(path)
         self.assertEqual(before, set(root.iterdir()))
+
+    def test_advanced_selection(self):
+        refs = self.rv.references
+        self.assertFalse(
+            refs.ExtractReferences.INPUT_TYPES()["required"]["advanced_selection"][1][
+                "default"
+            ]
+        )
+        sharp = np.random.default_rng(15).integers(
+            0, 256, (128, 128, 3), dtype=np.uint8
+        )
+        face = NS(
+            bbox=np.array([0, 0, 128, 128]),
+            kps=np.array([[40, 40], [88, 40], [64, 68], [45, 94], [83, 94]]),
+        )
+
+        def detector(img):
+            return face
+
+        self.assertEqual(refs.assess_frame(sharp, lambda img: None)[0], "no_face")
+        self.assertEqual(refs.assess_frame(np.zeros_like(sharp), detector)[0], "blur")
+        self.assertEqual(refs.assess_frame(sharp, detector)[0], "accepted")
+        for nose in ([99, 68], [64, 41]):
+            face.kps[2] = nose
+            self.assertEqual(refs.assess_frame(sharp, detector)[0], "extreme_angle")
+        frames = [NS(to_ndarray=lambda format: sharp)] * 8
+        with patch.object(
+            refs,
+            "assess_frame",
+            side_effect=[
+                ("no_face", 0),
+                ("blur", 1.2),
+                ("accepted", 2),
+                ("accepted", 2),
+            ],
+        ) as grade:
+            found = list(
+                refs.picked_frames(frames, [0, 4], [4, 8], detector, lambda: None)
+            )
+            self.assertEqual([n for n, _, _ in found], [2, 4])
+            self.assertEqual(grade.call_count, 4)
 
     def test_reference_timing(self):
         select = self.rv.references.select_frames

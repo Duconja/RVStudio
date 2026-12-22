@@ -84,6 +84,88 @@ def select_frames(times, duration, count, center):
         yield previous
 
 
+def reference_detector():
+    """Use ReActor's cached detector without loading a swapper or computing embeddings."""
+    import sys
+    from types import SimpleNamespace
+    from .paths import find_reactor
+    from .engine import largest
+
+    path = find_reactor()
+    if path not in sys.path:
+        sys.path.insert(0, path)
+    from scripts import reactor_swapper
+
+    analysis = reactor_swapper.getAnalysisModel()
+    detector = getattr(analysis, "models", {}).get("detection")
+
+    def detect(bgr):
+        if detector is None:
+            return largest(analysis.get(bgr))
+        boxes, points = detector.detect(bgr, input_size=(640, 640))
+        if points is None or not len(boxes):
+            return None
+        return largest(
+            SimpleNamespace(bbox=box[:4], kps=p) for box, p in zip(boxes, points)
+        )
+
+    return detect
+
+
+def assess_frame(rgb, detect):
+    """Return rejection reason and a fallback rank for the largest face."""
+    import cv2
+    from .detection import candidate, geometry
+
+    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    face = candidate(detect(bgr))
+    if face is None:
+        return "no_face", 0.0
+    points, box, _ = face
+    h, w = rgb.shape[:2]
+    x, y, r, b = np.clip(box, 0, [w, h, w, h]).astype(int)
+    if r <= x or b <= y:
+        return "no_face", 0.0
+    # Use the inner face at a fixed scale so sharp backgrounds cannot mask blur.
+    gray = cv2.cvtColor(bgr[y:b, x:r], cv2.COLOR_BGR2GRAY)
+    crop = cv2.resize(gray, (128, 128), interpolation=cv2.INTER_AREA)[14:-14, 16:-16]
+    sharpness = float(cv2.Laplacian(crop, cv2.CV_32F).var())
+    risk = geometry(points)
+    if risk >= 0.88:
+        return "extreme_angle", 1.0 - risk + min(sharpness / 32, 1) * 0.25
+    if sharpness < 32:
+        return "blur", 1 + sharpness / 32
+    return "accepted", 2.0
+
+
+def picked_frames(frames, indices, ends, detect, check):
+    i = 0
+    best = None
+    for n, frame in enumerate(frames):
+        check()
+        if n < indices[i]:
+            continue
+        rgb = frame.to_ndarray(format="rgb24")
+        if detect is None:
+            yield n, rgb, {}
+        else:
+            reason, rank = assess_frame(rgb, detect)
+            if best is None or rank > best[0]:
+                best = (rank, n, rgb, reason)
+            if reason != "accepted" and n + 1 < ends[i]:
+                continue
+            _, picked, image, status = best
+            if status != "accepted":
+                print(
+                    f"[RV] Reference {i + 1}: no suitable frame, using frame {picked} ({status})."
+                )
+            yield picked, image, dict(selection=status, checked=n - indices[i] + 1)
+            best = None
+        i += 1
+        if i == len(indices):
+            return
+
+
 class ExtractReferences:
     CATEGORY = "RV Studio"
     FUNCTION = "extract"
@@ -122,6 +204,13 @@ class ExtractReferences:
                         "tooltip": "For 10 frames, sample 0%, 10%, …, 90% or 5%, 15%, …, 95%."
                     },
                 ),
+                "advanced_selection": (
+                    "BOOLEAN",
+                    {
+                        "default": False,
+                        "tooltip": "Check the largest face for blur and extreme pose. Search forward until the interval ends. If none pass, keep the best available frame.",
+                    },
+                ),
             }
         }
 
@@ -129,7 +218,9 @@ class ExtractReferences:
     def IS_CHANGED(cls, **kwargs):
         return float("nan")
 
-    def extract(self, video, count=10, sampling="Interval start"):
+    def extract(
+        self, video, count=10, sampling="Interval start", advanced_selection=False
+    ):
         from comfy.model_management import (
             throw_exception_if_processing_interrupted as check,
         )
@@ -149,6 +240,16 @@ class ExtractReferences:
         print(
             f"[RV] {duration:.3f}s, {len(times)} frames. Exporting {len(indices)} of {count} requested references."
         )
+        detect = reference_detector() if advanced_selection else None
+        ends = []
+        if advanced_selection:
+            # Respect both the time boundary and the next reserved sample on VFR clips.
+            from bisect import bisect_left
+
+            for i, start in enumerate(indices):
+                boundary = bisect_left(times, duration * (i + 1) / len(indices) - 1e-8)
+                limit = indices[i + 1] if i + 1 < len(indices) else len(times)
+                ends.append(min(limit, max(start + 1, boundary)))
         bar = ProgressBar(len(indices))
         output = Path(folder_paths.get_output_directory()).resolve()
         root = output / "references"
@@ -167,12 +268,10 @@ class ExtractReferences:
             with av.open(str(path)) as container:
                 stream = container.streams.video[0]
                 stream.thread_type = "AUTO"
-                for n, frame in enumerate(container.decode(stream)):
-                    check()
+                for n, rgb, details in picked_frames(
+                    container.decode(stream), indices, ends, detect, check
+                ):
                     i = len(rows)
-                    if n != indices[i]:
-                        continue
-                    rgb = frame.to_ndarray(format="rgb24")
                     if not i:
                         batch = photo_buffer((len(indices), *rgb.shape))
                     if tuple(batch.shape[1:]) != rgb.shape:
@@ -183,7 +282,12 @@ class ExtractReferences:
                     name = f"{i + 1:03d}_frame_{n:08d}.png"
                     Image.fromarray(rgb).save(originals / name, compress_level=2)
                     rows.append(
-                        dict(file=name, frame_index=n, seconds=round(times[n], 6))
+                        dict(
+                            file=name,
+                            frame_index=n,
+                            seconds=round(times[n], 6),
+                            **details,
+                        )
                     )
                     previews.append(
                         dict(filename=name, subfolder=sub + "/original", type="output")
@@ -199,6 +303,8 @@ class ExtractReferences:
             manifest = dict(
                 video=path.name, sampling=sampling, requested=count, frames=rows
             )
+            if advanced_selection:
+                manifest["advanced_selection"] = True
             (staging / "frames.json").write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
             )

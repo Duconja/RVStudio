@@ -129,7 +129,8 @@
       },
       "widgets_values": [
         10,
-        "Interval start"
+        "Interval start",
+        false
       ],
       "color": "#23443e",
       "bgcolor": "#222831"
