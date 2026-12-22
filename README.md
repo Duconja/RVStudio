@@ -1,8 +1,8 @@
-# RV Studio 1.9.0 for ComfyUI
+# RV Studio 1.10.0 for ComfyUI
 
-Seven ComfyUI nodes for ReActor photo and video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
+Eight ComfyUI nodes for ReActor photo and video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
-[Download the node pack](https://github.com/Duconja/RVStudio/archive/refs/heads/main.zip) · [Photo workflow](examples/RVStudio-Image-Face-Swap.json) · [Video workflow](examples/RVStudio-Video-Face-Swap.json) · [Installation](#installation)
+[Download the node pack](https://github.com/Duconja/RVStudio/archive/refs/heads/main.zip) · [Photo workflow](examples/RVStudio-Image-Face-Swap.json) · [Video workflow](examples/RVStudio-Video-Face-Swap.json) · [Video references workflow](examples/RVStudio-Video-References.json) · [Installation](#installation)
 
 ## What's included
 
@@ -10,6 +10,7 @@ Seven ComfyUI nodes for ReActor photo and video face swapping. Browse clips, pre
 | --- | --- |
 | **Load Image Gallery** | Pick full-resolution target photos, choose a face and queue local or server selections. |
 | **ReActor Image FaceSwap** | Transfer an identity to one face per photo and return the original, final RGB image and applied mask. |
+| **Extract Video References** | Save 1–100 evenly spaced video frames and send them directly to Image FaceSwap. |
 | **Load Video** | Browse thumbnails, preview clips on hover, set IN and OUT points, and select a face to follow. |
 | **ReActor FaceSwap** | Swap a face using a reference image or ReActor face model. Preview one frame or a short clip before processing the full selection. |
 | **Preview & Save** | Compare the original and processed video with a split view, inspect masks, and export MP4 with audio. |
@@ -17,6 +18,14 @@ Seven ComfyUI nodes for ReActor photo and video face swapping. Browse clips, pre
 | **Image Gallery** | Browse image thumbnails and open the selected image in a resizable panel. |
 
 The video example connects Load Image and Save Image to FaceSwap. Both galleries sit independently on the right. The video sockets use the pack's own `RV_VIDEO` type.
+
+## Extract video references
+
+For PNG files alone, connect **Load Video → Extract Video References** and run the graph. Each run creates `output/references/<clip>_<id>/original/` and a `frames.json` with zero-based frame numbers and times in seconds. The node samples the full video, independently of the video swap panel's IN and OUT controls.
+
+For automatic swaps, open the [ready-to-run workflow](examples/RVStudio-Video-References.json), select a clip and a donor photo, set **count**, then use the main **Queue** button once. The workflow connects `for_faceswap` to `original_photo` and sends `final_image` to Save Image. The `swapped_prefix` link puts the results in the same run's `swapped/` folder. Images stay in order. A frame without a usable face passes through unchanged. The optional `images_to_save` output shares the same IMAGE batch, so connecting another saver creates an extra copy on disk.
+
+**Interval start** samples 0%, 10%, …, 90% for ten pictures. **Interval center** samples 5%, 15%, …, 95%. Very short videos yield at most one picture per available frame. The extractor indexes decoded timestamps before a second pass, so long clips take time to scan. CPU buffers of 256 MiB and above use temporary files until ComfyUI releases the tensors. Allow about 2.6 GB of temporary space for 100 full 720p targets, results and masks, plus room for the PNGs.
 
 ## Installation
 

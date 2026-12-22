@@ -9,6 +9,7 @@ from uuid import uuid4
 import folder_paths
 from .gallery import resolve
 from .photos import PhotoLoad, PhotoSwap
+from .references import ExtractReferences
 from .batch_console import report as batch_report
 from .pipeline import render,get_frame
 from .library import roots
@@ -16,7 +17,7 @@ from server import PromptServer
 
 WEB_DIRECTORY = "./web130"
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
-print("[RV Studio 1.9.0] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
+print("[RV Studio 1.10.0] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
 
 
 class Load:
@@ -207,9 +208,9 @@ class ImageViewer(Viewer):
     """Browser-only image gallery, independent of execution."""
 
 
-NODE_CLASS_MAPPINGS = {"RVPhotoLoad":PhotoLoad, "RVPhotoSwap":PhotoSwap,
+NODE_CLASS_MAPPINGS = {"RVExtractReferences":ExtractReferences, "RVPhotoLoad":PhotoLoad, "RVPhotoSwap":PhotoSwap,
                        "RVLoad":Load, "RVSwap":Swap, "RVSave":Save, "RVViewer":Viewer, "RVImageViewer":ImageViewer}
-NODE_DISPLAY_NAME_MAPPINGS = {"RVPhotoLoad":"RV • Load Image Gallery", "RVPhotoSwap":"RV • ReActor Image FaceSwap",
+NODE_DISPLAY_NAME_MAPPINGS = {"RVExtractReferences":"RV • Extract Video References", "RVPhotoLoad":"RV • Load Image Gallery", "RVPhotoSwap":"RV • ReActor Image FaceSwap",
                               "RVLoad":"RV • Load Video", "RVSwap":"RV • ReActor FaceSwap",
                               "RVSave":"RV • Preview & Save", "RVViewer":"RV • Video Gallery",
                               "RVImageViewer":"RV • Image Gallery"}

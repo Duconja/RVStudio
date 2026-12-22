@@ -117,6 +117,63 @@ class PhotoTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.rv.PhotoSwap().swap(original)
 
+    def test_video_references(self):
+        import av
+
+        path = Path(self.tmp.name) / "Test č.mkv"
+        with av.open(str(path), "w") as out:
+            stream = out.add_stream("ffv1", rate=10)
+            stream.width = 48
+            stream.height = 32
+            stream.pix_fmt = "bgr0"
+            for i in range(100):
+                frame = av.VideoFrame.from_ndarray(
+                    np.full((32, 48, 3), [i, 2, 3], np.uint8), format="rgb24"
+                )
+                for packet in stream.encode(frame):
+                    out.mux(packet)
+            for packet in stream.encode():
+                out.mux(packet)
+        node = self.rv.NODE_CLASS_MAPPINGS["RVExtractReferences"]()
+        for count, mode, expected in [
+            (10, "Interval start", list(range(0, 100, 10))),
+            (1, "Interval center", [50]),
+            (100, "Interval center", list(range(100))),
+        ]:
+            result = node.extract((path, {}), count, mode)
+            photos, targets, prefix = result["result"]
+            self.assertIs(photos, targets)
+            self.assertEqual((photos[:, 0, 0, 0] * 255).round().tolist(), expected)
+            folder = (path.parent / prefix).parent.parent
+            rows = json.loads((folder / "frames.json").read_text())["frames"]
+            self.assertEqual([r["frame_index"] for r in rows], expected)
+            for i, info in enumerate(result["ui"]["images"]):
+                with Image.open(
+                    path.parent / info["subfolder"] / info["filename"]
+                ) as png:
+                    self.assertEqual(png.getpixel((0, 0)), (expected[i], 2, 3))
+        for n in (0, 101):
+            with self.assertRaises(ValueError):
+                node.extract(path, n)
+        root = path.parent / "references"
+        before = set(root.iterdir())
+        with patch.object(Image.Image, "save", side_effect=OSError("Interrupted")):
+            with self.assertRaises(OSError):
+                node.extract(path)
+        self.assertEqual(before, set(root.iterdir()))
+
+    def test_reference_timing(self):
+        select = self.rv.references.select_frames
+        self.assertEqual(
+            list(select([0, 0.04, 0.08, 0.12, 0.8, 0.9], 1, 3, False)), [0, 3, 4]
+        )
+        self.assertEqual(list(select([0, 0.5], 1, 100, True)), [0, 1])
+        graph = json.loads(
+            (ROOT / "examples/RVStudio-Video-References.json").read_text()
+        )
+        self.assertIn([4, 5, 1, 3, 0, "IMAGE"], graph["links"])
+        self.assertIn([5, 5, 2, 4, 1, "STRING"], graph["links"])
+
     def test_workflow(self):
         flow = json.loads(
             (ROOT / "examples" / "RVStudio-Image-Face-Swap.json").read_text(

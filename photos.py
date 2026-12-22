@@ -198,7 +198,6 @@ class PhotoSwap:
         face_model=None,
         options="{}",
     ):
-        import torch
         from comfy.utils import ProgressBar
         from comfy.model_management import (
             throw_exception_if_processing_interrupted as check,
@@ -221,8 +220,10 @@ class PhotoSwap:
             if len(target) != 2 or not all(0 <= v <= 1 for v in target):
                 raise ValueError("Invalid face selection.")
         images = original_photo.detach().cpu().float()
-        output = images.clone()
-        masks = torch.zeros(images.shape[:3], dtype=torch.float32, device="cpu")
+        from .references import photo_buffer
+
+        output = photo_buffer(images.shape)
+        masks = photo_buffer(images.shape[:3])
         bar = ProgressBar(len(images))
         with report(cfg):
             check()
@@ -238,6 +239,8 @@ class PhotoSwap:
             try:
                 for i, image in enumerate(images):
                     check()
+                    output[i].copy_(image)
+                    masks[i].zero_()
                     process.reset()
                     frame = np.ascontiguousarray(
                         np.rint(image.numpy()[..., :3].clip(0, 1) * 255).astype(
