@@ -38,10 +38,10 @@ def main(tmp):
     package = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = package
     spec.loader.exec_module(package)
-    from rv_test import pipeline, library, quality, performance
+    from rv_test.nodes import pipeline, library, quality, performance
 
-    from rv_test.stability import History, settings, mouth_guard
-    from rv_test.expressions import Masks
+    from rv_test.nodes.stability import History, settings, mouth_guard
+    from rv_test.nodes.expressions import Masks
     from unittest.mock import patch
     import time
 
@@ -92,8 +92,8 @@ def main(tmp):
     parser.opt = settings({"soft": False})
     assert parser.parse(crop, True)[180, 128] == 1
 
-    from rv_test.expressions import BasicMasks
-    from rv_test.engine import paste
+    from rv_test.nodes.expressions import BasicMasks
+    from rv_test.nodes.engine import paste
 
     basic = BasicMasks(settings({"edge": 0}))
     assert basic.net is None and basic.xseg is None
@@ -162,7 +162,7 @@ def main(tmp):
 
     import asyncio
     from PIL import Image
-    from rv_test import gallery
+    from rv_test.nodes import gallery
 
     assert len(package.NODE_CLASS_MAPPINGS) == 8
     assert package.Swap.RETURN_NAMES == (

@@ -75,7 +75,7 @@ def bisenet(root):
 
 if __name__=="__main__":
     import sys
-    root=Path(__file__).resolve().parents[2]/"models"
+    root=Path(__file__).resolve().parents[3]/"models"
     print("Models:",root)
     for key in MANIFEST:
         if key in LP and "--liveportrait" not in sys.argv:continue

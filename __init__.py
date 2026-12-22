@@ -7,17 +7,17 @@ from pathlib import Path
 from uuid import uuid4
 
 import folder_paths
-from .gallery import resolve
-from .photos import PhotoLoad, PhotoSwap
-from .references import ExtractReferences
-from .batch_console import report as batch_report
-from .pipeline import render,get_frame
-from .library import roots
+from .nodes.gallery import resolve
+from .nodes.photos import PhotoLoad, PhotoSwap
+from .nodes.references import ExtractReferences
+from .nodes.batch_console import report as batch_report
+from .nodes.pipeline import render,get_frame
+from .nodes.library import roots
 from server import PromptServer
 
-WEB_DIRECTORY = "./web130"
+WEB_DIRECTORY = "./web"
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
-print("[RV Studio 1.10.1] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
+print("[RV Studio 2.0.0] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
 
 
 class Load:
@@ -72,12 +72,12 @@ class Swap:
         import torch
         from comfy.utils import ProgressBar
         from comfy.model_management import throw_exception_if_processing_interrupted
-        from .engine import prepare
-        from .library import options as parse
-        from .performance import Stats
+        from .nodes.engine import prepare
+        from .nodes.library import options as parse
+        from .nodes.performance import Stats
         cfg=parse(options)
         cfg["reserve"]=min(6144,max(0,int(cfg.get("reserve",2048))))
-        from .detection import configure
+        from .nodes.detection import configure
         configure(cfg)
         cfg["lock_threshold"]=min(1,max(0,float(cfg.get("lock_threshold",.4))))
         for key in ("opacity","texture","color","mouth","eyes","visibility"):
@@ -90,7 +90,7 @@ class Swap:
             cfg["export"]={"codec":"H.264","encoder":"CPU","quality":16}
         anchor=get_frame(video,cfg["lock"][2]) if cfg.get("lock") else None
         requested=parallel_frames
-        from .benchmark import profile,apply_profile,benchmark
+        from .nodes.benchmark import profile,apply_profile,benchmark
         def make(options,metrics):
             return prepare(source_image,face_model,expression_mode,expression_strength,occlusion,options,metrics,anchor)
         cfg.setdefault("processing","Legacy")
@@ -186,7 +186,7 @@ class Save:
                 pending.unlink(missing_ok=True)
             meta=dict(meta,stats=dict(meta.get("stats") or {},output_copy_ms=round((time.perf_counter()-started)*1000,2)))
             if save_json:
-                from .library import atomic
+                from .nodes.library import atomic
                 atomic(dest.with_suffix(".json"),json.dumps(dict(meta,output=name),ensure_ascii=False,indent=2).encode())
             print("[RV] Saved", dest)
             return {"ui":{"rv_saved":[name],"rv_meta":[meta]}, "result":()}

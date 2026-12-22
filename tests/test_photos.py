@@ -47,7 +47,7 @@ class PhotoTests(unittest.TestCase):
         cls.rv = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = cls.rv
         spec.loader.exec_module(cls.rv)
-        cls.engine = importlib.import_module(spec.name + ".engine")
+        cls.engine = importlib.import_module(spec.name + ".nodes.engine")
 
     def test_exif_and_paths(self):
         file = Path(self.tmp.name) / "slika č.jpg"
@@ -68,7 +68,7 @@ class PhotoTests(unittest.TestCase):
         right = NS(bbox=np.float32([55, 5, 95, 45]))
 
         def pick(target):
-            return self.rv.photos.choose_face([right, left], target, (50, 100, 3))
+            return self.rv.nodes.photos.choose_face([right, left], target, (50, 100, 3))
 
         self.assertIs(pick("Largest"), right)
         self.assertIs(pick("Leftmost"), left)
@@ -153,7 +153,7 @@ class PhotoTests(unittest.TestCase):
                 ) as png:
                     self.assertEqual(png.getpixel((0, 0)), (expected[i], 2, 3))
         with patch.object(
-            self.rv.references, "reference_detector", return_value=lambda img: None
+            self.rv.nodes.references, "reference_detector", return_value=lambda img: None
         ):
             result = node.extract(path, 2, "Interval center", True)
             folder = (path.parent / result["result"][2]).parent.parent
@@ -173,7 +173,7 @@ class PhotoTests(unittest.TestCase):
         self.assertEqual(before, set(root.iterdir()))
 
     def test_advanced_selection(self):
-        refs = self.rv.references
+        refs = self.rv.nodes.references
         self.assertFalse(
             refs.ExtractReferences.INPUT_TYPES()["required"]["advanced_selection"][1][
                 "default"
@@ -214,7 +214,7 @@ class PhotoTests(unittest.TestCase):
             self.assertEqual(grade.call_count, 4)
 
     def test_reference_timing(self):
-        select = self.rv.references.select_frames
+        select = self.rv.nodes.references.select_frames
         self.assertEqual(
             list(select([0, 0.04, 0.08, 0.12, 0.8, 0.9], 1, 3, False)), [0, 3, 4]
         )
@@ -234,7 +234,7 @@ class PhotoTests(unittest.TestCase):
         nodes = {n["id"]: n for n in flow["nodes"]}
         self.assertEqual(nodes[3]["type"], "RVPhotoSwap")
         self.assertEqual(
-            json.loads(nodes[3]["widgets_values"][-1]), self.rv.photos.QUALITY
+            json.loads(nodes[3]["widgets_values"][-1]), self.rv.nodes.photos.QUALITY
         )
         self.assertEqual(
             [p["name"] for p in nodes[3]["outputs"]],

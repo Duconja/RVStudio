@@ -20,7 +20,7 @@ routes = PromptServer.instance.routes
 
 
 def storage():
-    base = Path(getattr(folder_paths, "base_path", Path(__file__).parent.parent.parent))
+    base = Path(getattr(folder_paths, "base_path", Path(__file__).parents[3]))
     root = Path(os.environ.get("RV_CACHE_DIR", base / "user" / "rvstudio_cache"))
     root.mkdir(parents=True, exist_ok=True)
     return root

@@ -11,7 +11,7 @@ from contextlib import nullcontext
 import numpy as np
 
 mod = ModuleType("rv_batch_tests")
-mod.__path__ = [str(Path(__file__).resolve().parents[1])]
+mod.__path__ = [str(Path(__file__).resolve().parents[1] / "nodes")]
 sys.modules[mod.__name__] = mod
 from rv_batch_tests.accelerator import Batches, Swapper, verify_pixels
 from rv_batch_tests.groups import grouped

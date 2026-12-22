@@ -1,7 +1,7 @@
 @echo off
 setlocal
-cd /d "%~dp0"
-set "PY=%~dp0..\..\..\python_embeded\python.exe"
+cd /d "%~dp0.."
+set "PY=%~dp0..\..\..\..\python_embeded\python.exe"
 if not exist "%PY%" (
   echo Could not find the Python executable for ComfyUI Portable. See README.md.
   pause

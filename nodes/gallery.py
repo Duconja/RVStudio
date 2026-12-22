@@ -140,7 +140,7 @@ input{background:#222;color:white;padding:8px;width:35%}</style>
 
 @routes.get("/rvstudio/gallery120.js")
 async def standalone_script(request):
-    return web.FileResponse(Path(__file__).parent/"web120"/"gallery120.js")
+    return web.FileResponse(Path(__file__).parent/"static"/"gallery.js")
 
 
 @routes.post("/rvstudio/import")

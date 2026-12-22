@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import statistics
+import sys
 import time
 
 import numpy as np
@@ -18,6 +19,9 @@ except ImportError:
     torch = None
 import onnxruntime as ort
 import onnx
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'nodes'))
 from accelerator import dynamic_session, verify_pixels, oom
 
 
@@ -190,7 +194,7 @@ def run(path, output, limit, cpu):
 
 
 if __name__ == "__main__":
-    root = Path(__file__).resolve().parent
+    root = ROOT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "path",

@@ -157,7 +157,7 @@ class PhotoSwap:
 
     @classmethod
     def INPUT_TYPES(cls):
-        from . import Swap
+        from .. import Swap
 
         schema = Swap.INPUT_TYPES()
         return {

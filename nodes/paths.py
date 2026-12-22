@@ -19,7 +19,7 @@ def clean_path(value):
 
 def find_reactor():
     override = os.environ.get("REACTOR_PATH")
-    roots = [Path(__file__).resolve().parent.parent]
+    roots = [Path(__file__).resolve().parents[2]]
     roots.extend(Path(p) for p in folder_paths.get_folder_paths("custom_nodes"))
     candidates = [Path(clean_path(override))] if override else []
     for root in roots:
