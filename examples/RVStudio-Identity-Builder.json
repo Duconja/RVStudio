@@ -1,0 +1,123 @@
+{
+  "last_node_id": 2,
+  "last_link_id": 1,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "RVLoad",
+      "pos": [
+        40,
+        70
+      ],
+      "size": [
+        515,
+        845
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "RV_VIDEO",
+          "links": [
+            1
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "RVLoad"
+      },
+      "widgets_values": [
+        "input",
+        ""
+      ],
+      "color": "#23443e",
+      "bgcolor": "#222831"
+    },
+    {
+      "id": 2,
+      "type": "RVIdentityBuilder",
+      "pos": [
+        625,
+        70
+      ],
+      "size": [
+        490,
+        845
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "video",
+          "type": "RV_VIDEO",
+          "link": 1
+        },
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "face_model",
+          "type": "FACE_MODEL",
+          "slot_index": 0,
+          "links": []
+        },
+        {
+          "name": "references",
+          "type": "IMAGE",
+          "slot_index": 1,
+          "links": []
+        },
+        {
+          "name": "comparison",
+          "type": "IMAGE",
+          "slot_index": 2,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "RVIdentityBuilder"
+      },
+      "widgets_values": [
+        "Identity",
+        "Quality",
+        true,
+        false,
+        false,
+        "{}"
+      ],
+      "color": "#23443e",
+      "bgcolor": "#222831"
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      2,
+      0,
+      "RV_VIDEO"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.8,
+      "offset": [
+        30,
+        25
+      ]
+    }
+  },
+  "version": 0.4
+}

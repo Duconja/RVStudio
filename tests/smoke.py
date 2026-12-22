@@ -164,7 +164,7 @@ def main(tmp):
     from PIL import Image
     from rv_test.nodes import gallery
 
-    assert len(package.NODE_CLASS_MAPPINGS) == 8
+    assert len(package.NODE_CLASS_MAPPINGS) == 9
     assert package.Swap.RETURN_NAMES == (
         "first_frame",
         "video",

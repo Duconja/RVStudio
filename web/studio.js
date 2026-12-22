@@ -165,7 +165,18 @@ function toolsForLoad(node,ui){
     css.textContent+=" .rv13 main button img{height:var(--thumbH,16cqw)}";
     let picked=new Set(),lastIndex=-1,metadata={},lock=false,server=true,stamp="",loading=false;
     const localFiles=new Map();
-    node.rv13={player,picked,info:()=>metadata};
+    node.rv13={player,picked,info:()=>metadata,async collect(){
+        const keys=[...picked];
+        if(!server){
+            const files=keys.map(k=>localFiles.get(k));
+            for(const [i,file] of files.entries()){
+                status.textContent="Importing "+(i+1)+"/"+files.length;
+                const data=await importClip(file,undefined,photo);
+                keys[i]=data.folder+"/"+data.selected;
+            }
+        }
+        return keys;
+    }};
     function reorder(){
         const cards=Array.from(grid.children);
         const prop={Newest:"mtime",Largest:"size",Longest:"duration"}[sort.value];
@@ -194,6 +205,8 @@ function toolsForLoad(node,ui){
     const info=el("span",photo?"Choose a photo":"Choose a video");info.className="rv-info";
     const thumbTools=row(search,sort,size), batch=button("Queue selected",async()=>{
         try{
+            const builder=node.graph?._nodes.find(o=>o.type==="RVIdentityBuilder"&&upstream(o,photo?"images":"video")?.id===node.id);
+            if(!swap()&&builder?.rvBuild)return builder.rvBuild();
             if(!swap())throw Error(photo?"Connect to original_photo on RV Image FaceSwap.":"Connect RV FaceSwap first.");
             if(!picked.size)throw Error("Ctrl / Shift + click to select thumbnails.");
             const target=swap(), keys=[...picked], labels=[];
@@ -943,7 +956,157 @@ function comparison(node,box,status,player){
     };
 }
 
+function mountIdentity(node){
+    const options=widget(node,"options"), preset=widget(node,"preset");
+    if(!options||!preset)return;
+    options.type="converted-widget";options.computeSize=()=>[0,-4];options.hidden=true;options.draw=()=>{};
+    const box=el("div");box.className="rv-panel rv13";box.dataset.node="RVIdentityBuilder";
+    for(const type of ["wheel","pointerdown","mousedown","dblclick"])box.addEventListener(type,e=>e.stopPropagation());
+    const info=el("div","One person per project · largest face in each frame.");
+    info.style.cssText="color:#ace4d6;overflow-wrap:anywhere";
+    const scroll=el("div");scroll.className="rv-scroll";
+    const custom=el("span","");
+    const controls=[];
+    const profiles={Fast:{fps:1,visibility:0,tests:0,finalists:0,self_test:false},Balanced:{fps:2,tests:4,finalists:2,primaries:3},Ultra:{fps:6,batch:8}};
+    const sync=()=>{
+        const values=cfg(node),base=profiles[preset.value]||{};
+        for(const [key,control,value] of controls){
+            const v=values[key]??base[key]??value;
+            if(control.type==="checkbox")control.checked=v;else control.value=v;
+        }
+        custom.textContent=Object.keys(values).length?"Custom · "+preset.value:preset.value;
+    };
+    const reset=()=>{set(node,"options","{}");sync();};
+    const change=preset.callback;
+    preset.callback=function(...args){change?.apply(this,args);reset();};
+    function group(title,fields){
+        const details=el("details");details.append(el("summary",title));
+        for(const [key,label,tip,value,min,max,step=1] of fields){
+            const flag=typeof value==="boolean";
+            const control=input(flag?"checkbox":"number",value,min,max,step);
+            control.style.cssText=flag?"flex:none":"width:78px;flex:none";
+            control.onchange=()=>{
+                update(node,{[key]:flag?control.checked:Math.max(min,Math.min(max,Number(control.value)))});
+                sync();
+            };
+            const field=row(el("span",label),control);field.title=tip;
+            details.append(field);controls.push([key,control,value]);
+        }
+        scroll.append(details);
+    }
+    group("Frame selection",[
+        ["fps","Analysis FPS","Samples per second of each video.",3,.1,30,.1],
+        ["yaw","Yaw limit °","Maximum estimated turn left or right.",20,1,90],
+        ["pitch","Pitch limit °","Maximum estimated angle up or down.",20,1,90],
+        ["roll","Roll limit °","Maximum estimated head tilt.",20,1,90],
+        ["confidence","Detection confidence","Minimum detector confidence. Face pixel size only affects ranking.",.65,0,1,.01],
+        ["sharpness","Blur threshold","Minimum Laplacian variance on an aligned face. Zero disables rejection.",16,0,1000],
+        ["visibility","Visible face fraction","Minimum central XSeg coverage. Zero skips XSeg.",.75,0,1,.01],
+        ["duplicates","Remove near duplicates","Keep the higher-quality crop of visually similar faces.",true]
+    ]);
+    group("Model building",[
+        ["maximum","Reference limit","Compare the top 5, 10, 15, 20 and the last partial group up to this cap.",20,1,20],
+        ["singles","Single portraits","Also test each of the top ranked images separately.",5,1,5],
+        ["Mean","Mean","Average raw ReActor embeddings.",true],
+        ["Median","Median","Take the median of each embedding component.",true],
+        ["Mode","Mode","Component-wise mode. Ties use the smallest value, as in SciPy.",true],
+        ["Weighted","Weighted mean","Average normalized embeddings using frame quality.",true]
+    ]);
+    group("Optimization & validation",[
+        ["tests","Test portraits","Synthetic target portraits per candidate. Zero ranks by embedding similarity only.",8,0,8],
+        ["finalists","Blends to refine","Select up to three group models. Zero skips extra passes.",3,0,3],
+        ["primaries","Primary references","Try emphasizing each of the first N images separately.",5,0,5],
+        ["influence","Primary influence","Mix this fraction of one reference into the normalized group vector.",.25,0,.95,.05],
+        ["batch","Swap batch size","Maximum simultaneous validation targets on CUDA. CPU uses single calls.",4,1,8],
+        ["self_test","Self-swap preview","Show up to four original and swapped pairs for the winner. Does not affect ranking.",true]
+    ]);
+    const build=button("Build selected",async()=>{
+        build.disabled=true;
+        try{
+            const p=await app.graphToPrompt(),output={},selection={};
+            function add(id){
+                if(output[id])return;
+                const def=p.output[id];if(!def)throw Error("Missing node "+id);
+                output[id]=def;
+                for(const link of Object.values(def.inputs))if(Array.isArray(link)&&p.output[link[0]])add(link[0]);
+            }
+            add(node.id);
+            for(const key of ["video","images"]){
+                const loader=upstream(node,key);
+                if(!loader?.rv13?.picked.size)continue;
+                const keys=await loader.rv13.collect();
+                selection[key]=keys;
+                const cut=keys[0].lastIndexOf("/");
+                Object.assign(output[loader.id].inputs,{folder:keys[0].slice(0,cut),selected:keys[0].slice(cut+1)});
+            }
+            if(!Object.keys(selection).length)throw Error("Ctrl or Shift + click gallery thumbnails first.");
+            output[node.id].inputs.options=JSON.stringify({...cfg(node),selection});
+            await api.queuePrompt(0,{workflow:p.workflow,output});
+            info.textContent="Queued one model from "+Object.values(selection).flat().length+" selected files.";
+        }catch(e){info.textContent=e.message||String(e);}finally{build.disabled=false;}
+    },"Combine highlighted images and videos into a single model. Queues this builder only. Use regular Queue for the active clip or photo.");
+    node.rvBuild=()=>build.click();
+    const tabs=row(),view=el("div");
+    view.style.cssText="overflow:auto;min-height:155px;flex:1.6;background:#141b21;padding:5px;border-radius:6px";
+    let report;
+    function render(tab){
+        view.replaceChildren();
+        for(const b of tabs.children)b.classList.toggle("rv-on",b.textContent===tab);
+        if(!report){
+            view.append(el("p","Queue processes the active clip or photo. For one model from several files, Ctrl / Shift + click thumbnails and use Build selected."));return;
+        }
+        const photo=(i)=>{
+            const img=el("img");
+            img.src=api.apiURL("/view?"+new URLSearchParams({type:"temp",filename:report.previews[i]}));
+            img.style.cssText="width:100%;display:block;border-radius:4px;cursor:zoom-in";
+            img.onclick=()=>window.open(img.src,"_blank","noopener");return img;
+        };
+        const best=report.candidates[0];
+        if(tab==="References"){
+            const grid=el("div");grid.style.cssText="display:grid;grid-template-columns:repeat(auto-fill,minmax(94px,1fr));gap:6px";
+            report.references.forEach((r,i)=>{
+                const cell=el("div"),active=best.ranks.includes(i+1);
+                cell.style.color=active?"#7ce6bf":"#a0aeba";
+                cell.title=r.source+" · "+(r.pixels||[]).join(" × ")+" px · pitch, yaw, roll "+r.pose.map(Math.round).join(", ");
+                cell.append(photo(i+1),el("small",(active?"✓ ":"")+"#"+(i+1)+" · "+Math.round(r.quality*100)+"/100"));
+                grid.append(cell);
+            });
+            view.append(grid);
+        }else if(tab==="Comparison"){
+            view.append(el("p",report.targets||report.self_similarity.length?
+                "Original → swap · "+report.targets+" synthetic targets, then "+report.self_similarity.length+" self tests":"Swap tests off. Showing selected crops."),photo(0));
+        }else{
+            const table=el("table");table.style.cssText="width:100%;text-align:left;font-variant-numeric:tabular-nums";
+            const header=el("tr");for(const h of ["Method","N","Primary","Score","Transfer"])header.append(el("th",h));
+            table.append(header);
+            report.candidates.forEach((c,i)=>{
+                const tr=el("tr");if(!i)tr.style.background="#285244";
+                for(const v of [c.method,c.images,c.primary|| (c.images===1?c.ranks[0]:"–"),c.score.toFixed(4),c.transfer?.toFixed(4)??"–"])tr.append(el("td",String(v)));
+                table.append(tr);
+            });
+            const validation=report.validation.length?report.validation.length+" held out":"scored against build photos";
+            view.append(el("p",report.samples+" samples · "+validation+" · rejected "+JSON.stringify(report.rejected)),table);
+        }
+    }
+    for(const key of ["References","Comparison","Results"])tabs.append(button(key,()=>render(key)));
+    box.append(row(custom,button("Reset",reset,"Restore preset defaults."),build),scroll,info,tabs,view);
+    const done=node.onExecuted;
+    node.onExecuted=function(data){
+        done?.call(this,data);
+        if(!data.rv_identity)return;
+        report=data.rv_identity[0];
+        const best=report.candidates[0];
+        info.textContent=(report.model||"In memory")+" · "+best.method+" × "+best.images+" · score "+best.score.toFixed(4);
+        render("References");
+    };
+    const panel=node.addDOMWidget("rv_panel","RV_PANEL",box,{serialize:false,hideOnZoom:false,getMinHeight:()=>405});
+    panel.computeSize=w=>[w,405];
+    queueMicrotask(()=>{node.setSize([Math.max(445,node.size[0]),Math.max(685,node.size[1])]);sync();});
+    render("References");return {reload:sync};
+}
+
 function mount(node,type) {
+    if(type==="RVIdentityBuilder")return mountIdentity(node);
     if(type==="RVSwap"||type==="RVPhotoSwap")return mountSwap(node,type==="RVPhotoSwap");
     const pictures = type==="RVImageViewer"||type==="RVPhotoLoad";
     const viewer = type==="RVImageViewer" || type==="RVViewer", save = type==="RVSave";
@@ -1228,7 +1391,7 @@ if(standalone){
     const instances=new WeakMap();
     function attach(node,reload=false){
         const type=node.comfyClass||node.type;
-        if(!["RVLoad","RVViewer","RVImageViewer","RVSave","RVSwap","RVPhotoLoad","RVPhotoSwap"].includes(type))return;
+        if(!["RVIdentityBuilder","RVLoad","RVViewer","RVImageViewer","RVSave","RVSwap","RVPhotoLoad","RVPhotoSwap"].includes(type))return;
         if(instances.has(node)){
             if(reload)instances.get(node).reload();
             return;
@@ -1237,7 +1400,7 @@ if(standalone){
         try{
             const panel=mount(node,type);
             if(panel)instances.set(node,panel);
-        }catch(error){console.error("[RV Studio 2.0.0]",type,error);}
+        }catch(error){console.error("[RV Studio 2.1.0]",type,error);}
     }
     app.registerExtension({
         name:"RVStudio.Studio130",
@@ -1246,5 +1409,5 @@ if(standalone){
         afterConfigureGraph(){for(const node of app.graph?._nodes||[])attach(node,true);},
         setup(){for(const node of app.graph?._nodes||[])attach(node);}
     });
-    console.info("[RV Studio 2.0.0] Gallery extension loaded");
+    console.info("[RV Studio 2.1.0] Gallery extension loaded");
 }

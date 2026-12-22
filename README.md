@@ -1,13 +1,14 @@
 # RV Studio v2 for ComfyUI
 
-Eight ComfyUI nodes for ReActor photo and video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
+Nine ComfyUI nodes for ReActor photo and video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
-[Download the node pack](https://github.com/Duconja/RVStudio/archive/refs/tags/v2.0.0.zip) · [Photo workflow](examples/RVStudio-Image-Face-Swap.json) · [Video workflow](examples/RVStudio-Video-Face-Swap.json) · [Video references workflow](examples/RVStudio-Video-References.json) · [Installation](#installation)
+[Download the node pack](https://github.com/Duconja/RVStudio/archive/refs/heads/main.zip) · [Identity Builder workflow](examples/RVStudio-Identity-Builder.json) · [Photo workflow](examples/RVStudio-Image-Face-Swap.json) · [Video workflow](examples/RVStudio-Video-Face-Swap.json) · [Video references workflow](examples/RVStudio-Video-References.json) · [Installation](#installation)
 
 ## What's included
 
 | Node | What it does |
 | --- | --- |
+| **[Identity Builder](docs/identity-builder.md)** | Create one standard ReActor face model from a clip or photos. Automatically compare blends and reference weights. |
 | **Load Image Gallery** | Pick full-resolution target photos, choose a face and queue local or server selections. |
 | **ReActor Image FaceSwap** | Transfer an identity to one face per photo and return the original, final RGB image and applied mask. |
 | **Extract Video References** | Save 1–100 evenly spaced video frames and send them directly to Image FaceSwap. |
@@ -21,6 +22,7 @@ The video example connects Load Image and Save Image to FaceSwap. Both galleries
 
 ## Documentation
 
+- [Identity Builder](docs/identity-builder.md) covers one-click model creation, multi-select and validation.
 - [Photo and video workflows](docs/workflows.md) covers gallery selection, previews, reference frames and export.
 - [FaceSwap settings and performance](docs/settings.md) covers presets, face detection, masks, batching and diagnostics.
 - [Model setup](docs/models.md) lists optional downloads, model paths and offline installation.
@@ -44,7 +46,7 @@ If you use another environment, run the pip command with the Python executable t
 
 ### Windows Portable or ZIP installation
 
-1. Extract the ZIP and rename the extracted folder (for example, `RVStudio-2.0.0`) to `RVStudio`.
+1. Extract the ZIP and rename the extracted folder (for example, `RVStudio-main`) to `RVStudio`.
 2. Check that `ComfyUI/custom_nodes/RVStudio/__init__.py` and `web/studio.js` are in the same package.
 3. For Windows Portable, run [install_windows_portable.bat](scripts/install_windows_portable.bat). Otherwise install the requirements using your ComfyUI Python environment.
 

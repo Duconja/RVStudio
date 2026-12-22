@@ -1,0 +1,48 @@
+# RV Identity Builder
+
+[RV Studio](../README.md) · [Video workflow](../examples/RVStudio-Identity-Builder.json)
+
+Build one standard ReActor face model from a video, a photo, or a collection of both. Use material you have permission to process. Keep the saved model private unless you have permission to share it.
+
+## Quick start
+
+1. Install RV Studio with a working ReActor installation. Use the full buffalo_l set, including recognition, age, and both landmark models. Quality uses INSwapper 128 and downloads XSeg on first use if missing.
+2. Open the video workflow. Pick a clip of **one person**, enter a model name and press **Queue**. The builder runs without an output connection. It samples the entire clip. Use **RV Load Image Gallery** on the optional `images` input for photos.
+3. Find the winner in `ComfyUI/models/reactor/faces/<name>.safetensors`. Refresh ComfyUI's model list or restart to see it in ReActor Load Face Model. Existing filenames receive a unique suffix on subsequent saves.
+
+The largest detected face in each frame is used. There is no identity selector, clustering or tracking. Avoid scenes with other people.
+
+## Several files, one model
+
+Ctrl-click thumbnails or Shift-click a range in the connected galleries. Press **Build selected** on the builder. Highlighted files in each gallery replace its active item for this job. Any other connected input still contributes. Local files are copied to ComfyUI input/RVImports before submission. Queueing selected files from a gallery connected only to the builder also combines them into one job.
+
+**Build selected** queues the builder and its inputs only. The normal ComfyUI **Queue** button runs the full workflow with the active items or connected IMAGE batch. The selection list is per job. It is not stored in the example workflow.
+
+## Settings
+
+| Preset | Samples per second | Synthetic test targets | Weight trials |
+| --- | ---: | ---: | --- |
+| Fast | 1 | 0 | None |
+| Balanced | 2 | 4 | Up to 2 blends × 3 references |
+| Quality | 3 | 8 | Up to 3 blends × 5 references |
+| Ultra | 6 | 8 | Up to 3 blends × 5 references |
+
+Fast compares embeddings only and skips XSeg and self swaps. Other presets compare raw 128 px swaps and show self swaps for the winner. CUDA can batch test portraits for the same identity when supported. CPU validation runs sequentially and can take several minutes. Expand a settings group to override individual fields. Changing presets or pressing Reset restores defaults.
+
+**Frame selection** rejects unreliable detections, excessive estimated yaw, pitch or roll (default ±20°), blur and, when enabled, occlusion. The angles come from five detected landmarks and an approximate head shape. Set visible face fraction to zero to skip XSeg. If no face passes, the console lists rejection counts. The quality score combines sharpness (25%), pose (20%), face size (15%), visible area (15%), detector confidence (10%), exposure (10%) and mouth proportions (5%). **There is no minimum face size.** A clear small face stays eligible. Near-duplicate removal keeps the higher-quality aligned crop.
+
+**Model building** tests up to five individual portraits and groups of the best 5, 10, 15 and 20. A last partial group is included if needed. Each group tries Mean, Median, Mode and Weighted Mean. Mode uses the lowest value in a tie and can perform poorly on continuous embeddings. Weighted Mean uses quality-weighted normalized vectors. The exported model retains the top contributing reference's metadata and a single winning embedding.
+
+**Optimization** keeps every base candidate and tests the top three group candidates again. Each trial mixes 75% of the normalized blend with 25% of one of its top five normalized reference vectors, then normalizes again. With 20 distinct portraits this produces up to 36 candidates and 288 cross-identity swaps. The file contains only the winner.
+
+## Reading the result
+
+- **References** shows ranked aligned crops. Check marks identify the winning set. Hover for frame, face dimensions and estimated angles.
+- **Comparison** shows the original on the left and the winning raw swap on the right. Up to eight bundled synthetic adult portraits appear first, then up to four self swaps. With both tests off, the same crop is shown on both sides.
+- **Results** ranks candidates. Primary identifies the emphasized rank or the single image rank. Transfer measures mean cosine similarity of swapped faces to the reference set. The score is 90% transfer plus 10% embedding similarity, minus 10% each of transfer standard deviation and positive mean target similarity. When cross swaps are off, only embedding similarity is used. These scores are relative estimates, not accuracy percentages.
+
+Up to eight additional ranked photos beyond the build limit are reserved for scoring. With no extra photos the original build set is reused. This can inflate scores, especially with a single portrait. The synthetic target set is shared across candidates. Self swaps are for inspection only. There is no independent guarantee of visual quality on a new video.
+
+## Files and sockets
+
+**Save model** writes only the winning model. Disable it to use the `FACE_MODEL` socket in memory. **Save references** and **Save report** optionally export aligned PNGs and a JSON report under `output/Identities/<name>_<run>/`. ComfyUI temp files hold the previews even when permanent saving is disabled. The `references` IMAGE output contains the winner's aligned crops. The `comparison` IMAGE output contains the paired grid.
