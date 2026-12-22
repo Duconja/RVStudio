@@ -203,6 +203,7 @@ class BatchEngine:
                     self.runner,
                     self.stats,
                     source_points=[r.kps for r in active],
+                    retain_detail=self.direct and self.cfg.get("photo_detail", False),
                 )
                 for r, image in zip(active, restored):
                     r.swapped = image
@@ -216,12 +217,12 @@ class BatchEngine:
                 if self.direct:
                     r.candidate = (
                         r.swapped
-                        if self.size == 256
+                        if r.swapped.shape[0] == 256
                         else cv2.resize(
                             r.swapped,
                             (256, 256),
                             interpolation=cv2.INTER_AREA
-                            if self.size > 256
+                            if r.swapped.shape[0] > 256
                             else cv2.INTER_LINEAR,
                         )
                     )

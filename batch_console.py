@@ -54,7 +54,7 @@ def _update(job, status):
         bar = "#" * width + "-" * (24 - width)
         lines = [
             f"[RV] Batch Progress {finished}/{total} [{bar}] {finished / total:.0%}"
-            f" | Saved {saved} | Failed {failed}"
+            f" | {'Processed' if job.get('photo') else 'Saved'} {saved} | Failed {failed}"
         ]
         start = min(max(i - 3, 0), max(total - 10, 0))
         end = min(start + 10, total)

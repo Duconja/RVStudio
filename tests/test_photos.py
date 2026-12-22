@@ -1,0 +1,143 @@
+"""Offline image loader, alignment, workflow and output contract tests."""
+
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import patch
+
+from aiohttp import web
+import numpy as np
+from PIL import Image
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class PhotoTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        folder = cls.tmp.name
+        stubs = patch.dict(
+            sys.modules,
+            {
+                "folder_paths": NS(
+                    get_input_directory=lambda: folder,
+                    get_output_directory=lambda: folder,
+                ),
+                "server": NS(PromptServer=NS(instance=NS(routes=web.RouteTableDef()))),
+                "comfy.utils": NS(
+                    ProgressBar=lambda count: NS(update_absolute=lambda i: None)
+                ),
+                "comfy.model_management": NS(
+                    throw_exception_if_processing_interrupted=lambda: None
+                ),
+            },
+        )
+        stubs.start()
+        cls.addClassCleanup(stubs.stop)
+        spec = importlib.util.spec_from_file_location(
+            "rv_photo_tests", ROOT / "__init__.py"
+        )
+        cls.rv = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = cls.rv
+        spec.loader.exec_module(cls.rv)
+        cls.engine = importlib.import_module(spec.name + ".engine")
+
+    def test_exif_and_paths(self):
+        file = Path(self.tmp.name) / "slika č.jpg"
+        exif = Image.Exif()
+        exif[274] = 6
+        Image.new("RGB", (27, 42), "red").save(file, exif=exif)
+        loader = self.rv.PhotoLoad()
+        (x,) = loader.load("input", file.name)
+        self.assertEqual(x.shape, (1, 27, 42, 3))
+        self.assertGreater(x[0, 0, 0, 0], 0.98)
+        with self.assertRaises(ValueError):
+            loader.load("input/..", file.name)
+        with self.assertRaises(ValueError):
+            loader.load("input", "")
+
+    def test_face_selection(self):
+        left = NS(bbox=np.float32([10, 10, 30, 30]))
+        right = NS(bbox=np.float32([55, 5, 95, 45]))
+
+        def pick(target):
+            return self.rv.photos.choose_face([right, left], target, (50, 100, 3))
+
+        self.assertIs(pick("Largest"), right)
+        self.assertIs(pick("Leftmost"), left)
+        self.assertIs(pick("Rightmost"), right)
+        self.assertIs(pick((0.2, 0.4)), left)
+        with self.assertRaises(ValueError):
+            pick((0.48, 0.52))
+
+    def test_independent_photos(self):
+        class Processor:
+            calls = 0
+            closed = False
+            resets = 0
+
+            def reset(self):
+                self.resets += 1
+
+            def close(self):
+                self.closed = True
+
+            def __call__(self, frame):
+                self.calls += 1
+                if self.calls == 2:
+                    return frame, False, None
+                frame[2:6, 3:7] = [0, 0, 255]
+                return frame, True, (np.s_[2:6, 3:7], np.ones((4, 4), np.float32))
+
+        model = Processor()
+        original = torch.full((2, 10, 13, 3), 0.123456)
+        with patch.object(self.engine, "prepare", return_value=model) as start:
+            a, b, m = self.rv.PhotoSwap().swap(
+                original,
+                face_model=object(),
+                options='{"temporal":true,"tracking":true}',
+            )
+        cfg = start.call_args.args[5]
+        self.assertFalse(cfg["temporal"] or cfg["tracking"] or cfg["smart_dual"])
+        self.assertTrue(cfg["dual"] and cfg["photo_detail"] and model.closed)
+        self.assertEqual(model.resets, 2)
+        self.assertIs(a, original)
+        self.assertEqual(m.shape, (2, 10, 13))
+        self.assertEqual(m.sum(), 16)
+        self.assertTrue(torch.equal(a[m == 0], b[m == 0]))
+        self.assertEqual(b[0, 2, 3].tolist(), [1, 0, 0])
+        self.assertTrue(torch.equal(b[1], original[1]))
+        with self.assertRaises(ValueError):
+            self.rv.PhotoSwap().swap(original)
+
+    def test_workflow(self):
+        flow = json.loads(
+            (ROOT / "examples" / "RVStudio-Image-Face-Swap.json").read_text(
+                encoding="utf8"
+            )
+        )
+        nodes = {n["id"]: n for n in flow["nodes"]}
+        self.assertEqual(nodes[3]["type"], "RVPhotoSwap")
+        self.assertEqual(
+            json.loads(nodes[3]["widgets_values"][-1]), self.rv.photos.QUALITY
+        )
+        self.assertEqual(
+            [p["name"] for p in nodes[3]["outputs"]],
+            list(self.rv.PhotoSwap.RETURN_NAMES),
+        )
+        self.assertIn([3, 3, 1, 4, 0, "IMAGE"], flow["links"])
+        for i, a, b, c, d, t in flow["links"]:
+            self.assertIn(i, nodes[a]["outputs"][b]["links"])
+            self.assertEqual(nodes[c]["inputs"][d]["link"], i)
+            self.assertEqual(nodes[c]["inputs"][d]["type"], t)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -130,8 +130,14 @@ const css=el("style",`
 `);
 document.head.append(css);
 
-async function importClip(file,signal){
-    const response=await api.fetchApi("/rvstudio/import?"+new URLSearchParams({name:file.name}),{
+async function photoInfo(op,key){
+    const r=await api.fetchApi("/rvstudio/images/"+op+"?"+new URLSearchParams({key}),{cache:"no-store"});
+    if(!r.ok)throw Error("Image unavailable: "+key);
+    return r.json();
+}
+
+async function importClip(file,signal,photo=false){
+    const response=await api.fetchApi((photo?"/rvstudio/images/import?":"/rvstudio/import?")+new URLSearchParams({name:file.name}),{
         method:"POST",body:file,headers:{"X-RV-Import":"1"},signal
     });
     if(!response.ok)throw Error(file.name+" · HTTP "+response.status);
@@ -141,16 +147,19 @@ async function importClip(file,signal){
 function toolsForLoad(node,ui){
     const {box,header,dirs,grid,player,folder,selected,status,change}=ui;
     box.classList.add("rv13");
-    const swap=()=>children(node,"RVSwap")[0];
-    if(!selected.value && folder.value==="input" && localStorage.rv13last)folder.value=localStorage.rv13last;
-    const search=input("search","");search.placeholder="Search videos";search.style.flex="1";
-    const sort=selectBox(["Name","Newest","Largest","Longest"],()=>reorder());
-    const size=input("range",localStorage.rv13size||3,1,6,1);
+    const photo=ui.pictures;
+    const swap=()=>photo?node.graph?._nodes.find(o=>o.type==="RVPhotoSwap"&&upstream(o,"original_photo")?.id===node.id):children(node,"RVSwap")[0];
+    const lastKey=photo?"rv19.photo.last":"rv13last",favKey=photo?"rv19.photo.favs":"rv13favs";
+    const sizeKey=photo?"rv19.photo.size":"rv13size";
+    if(!selected.value && folder.value==="input" && localStorage[lastKey])folder.value=localStorage[lastKey];
+    const search=input("search","");search.placeholder=photo?"Search images":"Search videos";search.style.flex="1";
+    const sort=selectBox(photo?["Name","Newest","Largest"]:["Name","Newest","Largest","Longest"],()=>reorder());
+    const size=input("range",localStorage[sizeKey]||3,1,6,1);
     size.title="Thumbnail columns";
     size.oninput=()=>{
         grid.style.gridTemplateColumns="repeat("+size.value+",minmax(0,1fr))";
         grid.style.setProperty("--thumbH",(51/Number(size.value))+"cqw");
-        localStorage.rv13size=size.value;
+        localStorage[sizeKey]=size.value;
     };
     size.oninput();
     css.textContent+=" .rv13 main button img{height:var(--thumbH,16cqw)}";
@@ -168,150 +177,191 @@ function toolsForLoad(node,ui){
     }
     search.oninput=reorder;
     const favs=el("select");
-    function favorites(){return JSON.parse(localStorage.rv13favs||"[]");}
+    function favorites(){return JSON.parse(localStorage[favKey]||"[]");}
     function refreshFav(){
         favs.replaceChildren(new Option("★ Folders",""));
         for(const k of favorites())favs.add(new Option(k,k));
-        if(localStorage.rv13last)favs.add(new Option("Recent · "+localStorage.rv13last,localStorage.rv13last));
+        if(localStorage[lastKey])favs.add(new Option("Recent · "+localStorage[lastKey],localStorage[lastKey]));
     }
     favs.onchange=()=>{if(favs.value)change(favs.value);};
     refreshFav();
     const star=button("☆",()=>{
         const key=folder.value;if(!key)return;
         const list=favorites();
-        localStorage.rv13favs=JSON.stringify(list.includes(key)?list.filter(k=>k!==key):list.concat(key));
+        localStorage[favKey]=JSON.stringify(list.includes(key)?list.filter(k=>k!==key):list.concat(key));
         refreshFav();star.textContent=favorites().includes(key)?"★":"☆";
     },"Save/remove server folder");
-    const info=el("span","Choose a video");info.className="rv-info";
+    const info=el("span",photo?"Choose a photo":"Choose a video");info.className="rv-info";
     const thumbTools=row(search,sort,size), batch=button("Queue selected",async()=>{
         try{
-            if(!swap())throw Error("Connect RV FaceSwap first.");
-            if(!picked.size)throw Error("Ctrl / Shift + click to select videos.");
+            if(!swap())throw Error(photo?"Connect to original_photo on RV Image FaceSwap.":"Connect RV FaceSwap first.");
+            if(!picked.size)throw Error("Ctrl / Shift + click to select thumbnails.");
             const target=swap(), keys=[...picked], labels=[];
             if(!server){
                 // Snapshot File objects before importing so folder changes cannot redirect a job.
                 const files=keys.map(k=>localFiles.get(k));
                 for(const [i,file] of files.entries()){
                     status.textContent="Importing "+(i+1)+"/"+files.length+" · "+file.name;
-                    const data=await importClip(file);
+                    const data=await importClip(file,undefined,photo);
                     keys[i]=data.folder+"/"+data.selected;
                     labels.push(file.name);
                 }
-                status.textContent="Imported "+files.length+" local videos";
+                status.textContent="Imported "+files.length+(photo?" local photos":" local videos");
             }
             await target.rvRun("batch",keys,labels);
         }catch(e){status.textContent=e.message;}
     });
-    const clear=button("Clear",()=>{picked.clear();mark();});
+    const clear=button("Clear",()=>{picked.clear();if(photo)lastIndex=-1;mark();});
+    batch.title="Ctrl + click to toggle items, Shift + click to extend a range. Queue one job for each selection.";
+    if(photo){
+        const all=button("Select visible",()=>{for(const card of grid.children)if(!card.hidden)picked.add(card.dataset.key);mark();},"Select all images matching the search.");
+        thumbTools.append(all);
+    }
     function mark(){
         for(const b of grid.children)b.toggleAttribute("data-picked",picked.has(b.dataset.key));
         batch.textContent="Queue selected ("+picked.size+")";
     }
     const toolbar=row(star,favs,batch,clear);
     header.after(toolbar,thumbTools);
-    const seek=input("range",0,0,1,.001);
-    const bars=el("div"),range=el("div");bars.className="rv-range";bars.append(range);
-    let duration=0;
-    function draw(){
-        const n=swap(),start=Number(widget(n,"start_seconds")?.value||0);
-        const len=Number(widget(n,"duration_seconds")?.value||0);
-        const end=Math.min(duration,len?start+len:duration);
-        const fps=metadata.fps||0;
-        info.textContent=(player.videoWidth||metadata.width||0)+"×"+(player.videoHeight||metadata.height||0)+" · "+(fps?fps.toFixed(3)+" FPS":"FPS …")+" · "+player.currentTime.toFixed(3)+" / "+fmt(duration)+" · IN "+start.toFixed(2)+"  OUT "+end.toFixed(2)+" · "+Math.max(0,Math.ceil((end-start)*(Number(widget(n,"fps")?.value)||fps)-1e-6))+" f";
-        range.style.left=Math.min(100,start/Math.max(duration,.001)*100)+"%";
-        range.style.width=Math.max(0,(end-start)/Math.max(duration,.001)*100)+"%";
-        seek.value=player.currentTime;
-    }
-    function setRange(action){
-        const n=swap();
-        if(!n||!duration){status.textContent="Connect FaceSwap and load a video.";return;}
-        let start=Number(widget(n,"start_seconds").value),len=Number(widget(n,"duration_seconds").value);
-        let end=len?Math.min(duration,start+len):duration;
-        if(action==="in"){start=player.currentTime;if(end<=start)end=duration;}
-        if(action==="out"){end=player.currentTime;if(end<=start)start=0;}
-        if(action==="all"){start=0;end=duration;}
-        if(end<=start)return;
-        set(n,"start_seconds",+start.toFixed(6));
-        set(n,"duration_seconds",action==="all"?0:+(end-start).toFixed(6));
-        n.graph.change?.();draw();
-    }
-    function jump(t){
-        player.pause();
-        player.currentTime=Math.min(Math.max(0,t),Math.max(0,duration-.0001));
-    }
-    seek.oninput=()=>jump(+seek.value);
-    const step=dir=>{const fps=metadata.fps||30;jump((Math.round(player.currentTime*fps)+dir)/fps);};
-    bars.style.cssText="height:12px;cursor:ew-resize;touch-action:none";
-    bars.title="Drag the closest IN or OUT marker";
-    let drag=null;
-    function moveMarker(e){
-        const n=swap();if(!n||!duration||!drag)return;
-        const rect=bars.getBoundingClientRect();
-        const t=Math.max(0,Math.min(duration,duration*(e.clientX-rect.left)/rect.width));
-        const gap=1/(metadata.fps||30);
-        const start=drag.which==="in"?Math.max(0,Math.min(t,drag.end-gap)):drag.start;
-        const end=drag.which==="out"?Math.min(duration,Math.max(t,drag.start+gap)):drag.end;
-        set(n,"start_seconds",+start.toFixed(6));
-        set(n,"duration_seconds",+Math.max(.0001,end-start).toFixed(6));
-        jump(drag.which==="in"?start:end);draw();
-    }
-    bars.onpointerdown=e=>{
-        if(!swap()||!duration)return;
-        const start=Number(widget(swap(),"start_seconds").value);
-        const end=Math.min(duration,start+(Number(widget(swap(),"duration_seconds").value)||duration));
-        const rect=bars.getBoundingClientRect(),t=duration*(e.clientX-rect.left)/rect.width;
-        drag={start,end,which:t<(start+end)/2?"in":"out"};bars.setPointerCapture(e.pointerId);moveMarker(e);
-    };
-    bars.onpointermove=moveMarker;
-    bars.onpointerup=bars.onpointercancel=()=>{drag=null;node.graph?.change?.();};
-    const lockBtn=button("Lock face",()=>{
-        if(!swap())return;
-        if(cfg(swap()).lock){update(swap(),{lock:null});lockBtn.textContent="Lock face";return;}
-        lock=!lock;player.pause();player.style.cursor=lock?"crosshair":"";
-        lockBtn.textContent=lock?"Click face…":"Lock face";
-    });
-    player.addEventListener("click",e=>{
-        if(!lock||!player.videoWidth)return;
-        const rect=player.getBoundingClientRect(),s=Math.min(rect.width/player.videoWidth,rect.height/player.videoHeight);
-        const x=.5+(e.clientX-rect.left-rect.width/2)/(player.videoWidth*s),y=.5+(e.clientY-rect.top-rect.height/2)/(player.videoHeight*s);
-        if(Math.min(x,y)<0||Math.max(x,y)>1)return;
-        e.preventDefault();player.pause();lock=false;player.style.cursor="";
-        update(swap(),{lock:[x,y,player.currentTime]});lockBtn.textContent="Unlock face";
-        status.textContent="Identity anchor · "+player.currentTime.toFixed(3)+" s";
-    },true);
-    box.append(info,bars,row(button("◀",()=>step(-1)),seek,button("▶",()=>step(1))),
-        row(button("Set IN",()=>setRange("in")),button("Set OUT",()=>setRange("out")),button("All",()=>setRange("all")),lockBtn));
-    player.addEventListener("timeupdate",draw);
-    player.addEventListener("loadedmetadata",()=>{
-        duration=Number.isFinite(player.duration)?player.duration:metadata.duration||0;
-        seek.max=duration;draw();
-    });
-    function current(key){
-        if(!key)return;
-        request("info",key).then(d=>{
-            if(folder.value+"/"+selected.value===key){metadata=d;duration=d.duration||player.duration;seek.max=duration;draw();}
-        }).catch(()=>{});
+    let duration=0,draw=()=>{},current=()=>{},lockBtn;
+    if(photo){
+        const resetPoint=()=>{
+            if(swap())update(swap(),{photo_point:null});
+            player.style.cursor="";lock=false;lockBtn.textContent="Pick face";
+        };
+        node.rv13.resetPoint=resetPoint;
+        lockBtn=button("Pick face",()=>{
+            if(!swap()||!selected.value){status.textContent="Select a photo and connect Image FaceSwap.";return;}
+            if(lock||cfg(swap()).photo_point){resetPoint();return;}
+            lock=true;player.style.cursor="crosshair";lockBtn.textContent="Click a face…";
+        },"Click inside a face in the selected photo. Batch jobs use the Face Selection rule instead.");
+        player.addEventListener("click",e=>{
+            if(!lock||!swap()||!player.naturalWidth)return;
+            const rect=player.getBoundingClientRect();
+            const scale=Math.min(rect.width/player.naturalWidth,rect.height/player.naturalHeight);
+            const x=.5+(e.clientX-rect.left-rect.width/2)/(scale*player.naturalWidth);
+            const y=.5+(e.clientY-rect.top-rect.height/2)/(scale*player.naturalHeight);
+            if(Math.min(x,y)<0||Math.max(x,y)>1)return;
+            update(swap(),{photo_point:[x,y]});
+            lock=false;player.style.cursor="";lockBtn.textContent="Clear point";
+            status.textContent="Face selected at "+Math.round(100*x)+"%, "+Math.round(100*y)+"%";
+        });
+        player.onload=()=>{info.textContent=player.naturalWidth+" × "+player.naturalHeight+" px";};
+        box.append(row(info,lockBtn));
+    }else{
+        const seek=input("range",0,0,1,.001);
+        const bars=el("div"),range=el("div");bars.className="rv-range";bars.append(range);
+
+        draw=function(){
+            const n=swap(),start=Number(widget(n,"start_seconds")?.value||0);
+            const len=Number(widget(n,"duration_seconds")?.value||0);
+            const end=Math.min(duration,len?start+len:duration);
+            const fps=metadata.fps||0;
+            info.textContent=(player.videoWidth||metadata.width||0)+"×"+(player.videoHeight||metadata.height||0)+" · "+(fps?fps.toFixed(3)+" FPS":"FPS …")+" · "+player.currentTime.toFixed(3)+" / "+fmt(duration)+" · IN "+start.toFixed(2)+"  OUT "+end.toFixed(2)+" · "+Math.max(0,Math.ceil((end-start)*(Number(widget(n,"fps")?.value)||fps)-1e-6))+" f";
+            range.style.left=Math.min(100,start/Math.max(duration,.001)*100)+"%";
+            range.style.width=Math.max(0,(end-start)/Math.max(duration,.001)*100)+"%";
+            seek.value=player.currentTime;
+        }
+        function setRange(action){
+            const n=swap();
+            if(!n||!duration){status.textContent="Connect FaceSwap and load a video.";return;}
+            let start=Number(widget(n,"start_seconds").value),len=Number(widget(n,"duration_seconds").value);
+            let end=len?Math.min(duration,start+len):duration;
+            if(action==="in"){start=player.currentTime;if(end<=start)end=duration;}
+            if(action==="out"){end=player.currentTime;if(end<=start)start=0;}
+            if(action==="all"){start=0;end=duration;}
+            if(end<=start)return;
+            set(n,"start_seconds",+start.toFixed(6));
+            set(n,"duration_seconds",action==="all"?0:+(end-start).toFixed(6));
+            n.graph.change?.();draw();
+        }
+        function jump(t){
+            player.pause();
+            player.currentTime=Math.min(Math.max(0,t),Math.max(0,duration-.0001));
+        }
+        seek.oninput=()=>jump(+seek.value);
+        const step=dir=>{const fps=metadata.fps||30;jump((Math.round(player.currentTime*fps)+dir)/fps);};
+        bars.style.cssText="height:12px;cursor:ew-resize;touch-action:none";
+        bars.title="Drag the closest IN or OUT marker";
+        let drag=null;
+        function moveMarker(e){
+            const n=swap();if(!n||!duration||!drag)return;
+            const rect=bars.getBoundingClientRect();
+            const t=Math.max(0,Math.min(duration,duration*(e.clientX-rect.left)/rect.width));
+            const gap=1/(metadata.fps||30);
+            const start=drag.which==="in"?Math.max(0,Math.min(t,drag.end-gap)):drag.start;
+            const end=drag.which==="out"?Math.min(duration,Math.max(t,drag.start+gap)):drag.end;
+            set(n,"start_seconds",+start.toFixed(6));
+            set(n,"duration_seconds",+Math.max(.0001,end-start).toFixed(6));
+            jump(drag.which==="in"?start:end);draw();
+        }
+        bars.onpointerdown=e=>{
+            if(!swap()||!duration)return;
+            const start=Number(widget(swap(),"start_seconds").value);
+            const end=Math.min(duration,start+(Number(widget(swap(),"duration_seconds").value)||duration));
+            const rect=bars.getBoundingClientRect(),t=duration*(e.clientX-rect.left)/rect.width;
+            drag={start,end,which:t<(start+end)/2?"in":"out"};bars.setPointerCapture(e.pointerId);moveMarker(e);
+        };
+        bars.onpointermove=moveMarker;
+        bars.onpointerup=bars.onpointercancel=()=>{drag=null;node.graph?.change?.();};
+        lockBtn=button("Lock face",()=>{
+            if(!swap())return;
+            if(cfg(swap()).lock){update(swap(),{lock:null});lockBtn.textContent="Lock face";return;}
+            lock=!lock;player.pause();player.style.cursor=lock?"crosshair":"";
+            lockBtn.textContent=lock?"Click face…":"Lock face";
+        });
+        player.addEventListener("click",e=>{
+            if(!lock||!player.videoWidth)return;
+            const rect=player.getBoundingClientRect(),s=Math.min(rect.width/player.videoWidth,rect.height/player.videoHeight);
+            const x=.5+(e.clientX-rect.left-rect.width/2)/(player.videoWidth*s),y=.5+(e.clientY-rect.top-rect.height/2)/(player.videoHeight*s);
+            if(Math.min(x,y)<0||Math.max(x,y)>1)return;
+            e.preventDefault();player.pause();lock=false;player.style.cursor="";
+            update(swap(),{lock:[x,y,player.currentTime]});lockBtn.textContent="Unlock face";
+            status.textContent="Identity anchor · "+player.currentTime.toFixed(3)+" s";
+        },true);
+        box.append(info,bars,row(button("◀",()=>step(-1)),seek,button("▶",()=>step(1))),
+            row(button("Set IN",()=>setRange("in")),button("Set OUT",()=>setRange("out")),button("All",()=>setRange("all")),lockBtn));
+        player.addEventListener("timeupdate",draw);
+        player.addEventListener("loadedmetadata",()=>{
+            duration=Number.isFinite(player.duration)?player.duration:metadata.duration||0;
+            seek.max=duration;draw();
+        });
+        current=function(key){
+            if(!key)return;
+            request("info",key).then(d=>{
+                if(folder.value+"/"+selected.value===key){metadata=d;duration=d.duration||player.duration;seek.max=duration;draw();}
+            }).catch(()=>{});
+        }
     }
     let hover,delay;
-    function leave(){clearTimeout(delay);if(hover){hover.pause();hover.removeAttribute("src");hover.load();hover.remove();hover=null;}}
+    function leave(){clearTimeout(delay);if(hover){hover.pause?.();hover.removeAttribute("src");hover.load?.();hover.remove();hover=null;}}
     function decorate(card,f,blob,file){
         if(file)localFiles.set(f.key,file);
         card.dataset.key=f.key;card.dataset.size=f.size;card.dataset.mtime=f.mtime;
         const badge=el("small","…");card.append(badge);
         let meta;
-        if(blob){
-            const v=el("video");v.preload="metadata";v.src=blob;
-            v.onloadedmetadata=()=>{badge.textContent=fmt(v.duration);card.dataset.duration=v.duration;v.removeAttribute("src");if(sort.value==="Longest")reorder();};
+        if(photo){
+            badge.textContent=f.size<1048576?Math.ceil(f.size/1024)+" KB":(f.size/1048576).toFixed(1)+" MB";
+            card.onmouseenter=()=>{leave();delay=setTimeout(()=>{
+                hover=el("img");hover.src=blob||url("images/view",f.key,f.v);
+                hover.style.cssText="position:absolute;bottom:40px;left:5%;width:90%;height:45%;object-fit:contain;background:#101317;pointer-events:none;z-index:5";
+                box.style.position="relative";box.append(hover);
+            },450);};
         }else{
-            meta=()=>request("info",f.key).then(d=>{
-                badge.textContent=fmt(d.duration);card.dataset.duration=d.duration;
-                if(sort.value==="Longest")reorder();
-            }).catch(()=>badge.textContent="?");
+            if(blob){
+                const v=el("video");v.preload="metadata";v.src=blob;
+                v.onloadedmetadata=()=>{badge.textContent=fmt(v.duration);card.dataset.duration=v.duration;v.removeAttribute("src");if(sort.value==="Longest")reorder();};
+            }else{
+                meta=()=>request("info",f.key).then(d=>{
+                    badge.textContent=fmt(d.duration);card.dataset.duration=d.duration;
+                    if(sort.value==="Longest")reorder();
+                }).catch(()=>badge.textContent="?");
+            }
+            card.onmouseenter=()=>{leave();delay=setTimeout(()=>{
+                hover=el("video");hover.muted=true;hover.loop=true;hover.playsInline=true;
+                hover.src=blob||url("play",f.key,f.v);card.append(hover);hover.play().catch(()=>{});
+            },420);};
         }
-        card.onmouseenter=()=>{leave();delay=setTimeout(()=>{
-            hover=el("video");hover.muted=true;hover.loop=true;hover.playsInline=true;
-            hover.src=blob||url("play",f.key,f.v);card.append(hover);hover.play().catch(()=>{});
-        },420);};
         card.onmouseleave=leave;
         card.addEventListener("click",e=>{
             leave();
@@ -323,6 +373,12 @@ function toolsForLoad(node,ui){
                 }else if(picked.has(f.key))picked.delete(f.key);else picked.add(f.key);
                 lastIndex=i;mark();return;
             }
+            if(photo){
+                lastIndex=Array.from(grid.children).filter(b=>!b.hidden).indexOf(card);
+                if(cfg(swap())?.photo_point)update(swap(),{photo_point:null});
+                lockBtn.textContent="Pick face";player.style.cursor="";lock=false;
+                return;
+            }
             if(swap()&&cfg(swap()).lock){update(swap(),{lock:null});lockBtn.textContent="Lock face";}
             metadata={};
             if(!blob)queueMicrotask(()=>current(f.key));
@@ -332,11 +388,15 @@ function toolsForLoad(node,ui){
     function fill(data){
         server=true;loading=false;
         stamp=JSON.stringify(data);
-        if(data.key){localStorage.rv13last=data.key;refreshFav();}
+        if(data.key){localStorage[lastKey]=data.key;refreshFav();}
         star.textContent=favorites().includes(data.key)?"★":"☆";
         const jobs=[];
         for(const [i,b] of Array.from(grid.children).entries())jobs.push(decorate(b,data.files[i]));
         reorder();mark();
+        if(photo){
+            lockBtn.textContent=cfg(swap()).photo_point?"Clear point":"Pick face";
+            return;
+        }
         const work=async()=>{while(jobs.length&&server)await jobs.shift()();};
         queueMicrotask(()=>{work();work();work();});
         if(selected.value)current(folder.value+"/"+selected.value);
@@ -352,7 +412,7 @@ function toolsForLoad(node,ui){
         if(!box.isConnected||!server||loading||document.hidden||!folder.value)return;
         try{
             const key=folder.value;
-            const data=await request("list",key);
+            const data=await (photo?photoInfo:request)("list",key);
             if(key!==folder.value||!server||stamp===JSON.stringify(data))return;
             if(player.paused&&player.hidden)ui.load();
             else ui.refreshGrid(data);
@@ -361,23 +421,65 @@ function toolsForLoad(node,ui){
     const removed=node.onRemoved;
     node.onRemoved=function(...args){clearInterval(timer);leave();return removed?.apply(this,args);};
     function resetLocal(){
+        leave();
         localFiles.clear();picked.clear();lastIndex=-1;mark();
     }
-    return {fill,decorate,current,local(){resetLocal();server=false;loading=false;},loading(){if(!server)resetLocal();loading=true;}};
+    let previous=folder.value;
+    function resetPhoto(){
+        resetLocal();lock=false;lockBtn.textContent="Pick face";info.textContent="Choose a photo";player.style.cursor="";
+        if(swap()&&cfg(swap()).photo_point)update(swap(),{photo_point:null});
+    }
+    return {fill,decorate,current,reorder,
+        local(){if(photo)resetPhoto();else resetLocal();server=false;loading=false;},
+        loading(){
+            if(photo&&(!server||previous!==folder.value)&&!selected.value)resetPhoto();
+            else if(!server)resetLocal();
+            previous=folder.value;loading=true;
+        }};
+
 }
 
-function mountSwap(node){
+// A connected Save Image node owns the actual write. Only remember confirmed outputs.
+const photoJobs=new Map();
+async function photoOutputsExist(record){
+    try{
+        const names=JSON.parse(record);
+        if(!Array.isArray(names)||!names.length)return false;
+        for(const name of names)await photoInfo("info","output/"+name);
+        return true;
+    }catch{return false;}
+}
+if(!standalone){
+    api.addEventListener("executed",({detail:d})=>{
+        const job=photoJobs.get(d.prompt_id);
+        if(!job||!job.waiting.has(String(d.node)))return;
+        const outputs=d.output?.images?.filter(img=>img.type==="output"&&img.filename);
+        if(!outputs?.length)return;
+        for(const img of outputs)job.files.push([img.subfolder,img.filename].filter(Boolean).join("/").replaceAll("\\","/"));
+        job.waiting.delete(String(d.node));
+        if(!job.waiting.size){
+            photoJobs.delete(d.prompt_id);
+            localStorage.setItem("rv19.photo.done."+job.id,JSON.stringify(job.files));
+        }
+    });
+    for(const type of ["execution_error","execution_interrupted","execution_success"])
+        api.addEventListener(type,({detail})=>photoJobs.delete(detail.prompt_id));
+}
+
+function mountSwap(node,photo=false){
     // Workflows saved before 1.5 can restore the old three-slot output array.
     function ensurePreview(){
-        if(node.outputs?.length===3)node.addOutput("preview_image","IMAGE");
+        if(!photo&&node.outputs?.length===3)node.addOutput("preview_image","IMAGE");
     }
     ensurePreview();
     const options=widget(node,"options");
     if(!options)return;
+    if(photo){options.draw=()=>{};options.hidden=true;}
     options.type="converted-widget";options.computeSize=()=>[0,-4];
     const box=el("div");box.className="rv-panel rv13";
     const scroll=el("div");scroll.className="rv-scroll";
-    const status=el("span","Ready · use timeline in Load Video");status.className="rv-info";
+    if(photo)box.dataset.node="RVPhotoSwap";
+    const status=el("span",photo?"Ready · use Queue or Queue selected":"Ready · use timeline in Load Video");status.className="rv-info";
     node.rvInfo=status;
     const progress=el("progress");progress.max=1;progress.value=0;
     const defaults={};
@@ -394,8 +496,15 @@ function mountSwap(node){
         Balanced:{dual:true,protection:"Adaptive",margin:5,sensitivity:.75,temporal:true,history:.55,soft:true,edge:4},
         Quality:{dual:true,protection:"Adaptive",margin:7,sensitivity:.85,temporal:true,history:.7,soft:true,edge:6}
     };
+    if(photo){
+        for(const group of Object.values(stability)){delete group.temporal;delete group.history;}
+        delete presets.Balanced.smart_dual;
+        Object.assign(presets.Quality,{detection_mode:"Enhanced",visibility:.3,color:.45,texture:.1});
+        Object.assign(presets.Ultra,{visibility:.35,color:.5,texture:.15});
+        delete presets.Ultra.lp_limit;
+    }
     const stabilityPreset=selectBox(Object.keys(stability),v=>{
-        custom({stability:v,smart_dual:false,...stability[v]});sync();
+        custom({stability:v,...(photo?{}:{smart_dual:false}),...stability[v]});sync();
     });
     const fields={};
     const preset=selectBox(["Custom",...Object.keys(presets)],v=>{
@@ -407,6 +516,7 @@ function mountSwap(node){
     function recipe(v){
         const {expression,mask,size,...extra}=presets[v];
         const native={expression_mode:expression,expression_strength:.8,occlusion:mask,parallel_frames:size};
+        if(photo)delete native.parallel_frames;
         return {native,options:{...defaults,...stability[extra.stability],...extra,processing:"True Batch",direct:true,tuned:null,preset:v}};
     }
     function custom(change){
@@ -462,7 +572,18 @@ function mountSwap(node){
     preview.title="Preview motion around the playhead without exporting the clip.";
     const processingRow=row(el("span","Processing Mode"),processing),presetRow=row(el("span","Quality Preset"),preset);
     processingRow.title=processing.title;presetRow.title=preset.title;
-    box.append(processingRow,presetRow,scroll,row(frame,preview,clip,el("label","sec")),progress,status);
+    const target=selectBox(["Largest","Leftmost","Rightmost"],v=>{
+        update(node,{photo_target:v,photo_point:null});
+        const load=upstream(node,"original_photo");
+        load?.rv13?.resetPoint?.();
+    });
+    if(photo){
+        explain(target,"Face Selection","Choose one target per photo. A picked point overrides this rule for the current image only.");
+        explain(preset,"Quality Preset","Reset processing controls. Quality uses enhanced alignment, full dual parsing and conservative restoration.");
+        presetRow.title=preset.title;
+        explain(stabilityPreset,"Protection Preset","Sets edge softness, mouth protection and occlusion sensitivity for this image.");
+        box.append(presetRow,row(el("span","Face Selection"),target),processingRow,scroll,status);
+    }else box.append(processingRow,presetRow,scroll,row(frame,preview,clip,el("label","sec")),progress,status);
     const help={
         detection_mode:"Legacy uses the original five points. Adaptive checks uncertain faces. Enhanced checks every detected face, even when tracking is enabled.",
         detection_sensitivity:"Higher values trigger more crop checks in Adaptive mode. This does not lower the face detector threshold.",
@@ -509,14 +630,22 @@ function mountSwap(node){
         "Performance":[["cache","Cache Analysis",true],["nvdec","NVIDIA Video Decode",false],["adaptive","Limit by Free VRAM",true],["reserve","VRAM Reserve (MiB)",2048,null,6144,256]],
         "True Batch · Hardware":[["direct","Single Paste",false],["restore_io","CUDA Restoration I/O",true],["gpu_masks","GPU Mask Processing",true],["gpu_mesh","GPU Expression Mesh",false],["lp_limit","LivePortrait Batch Limit",2,[1,2,3,4]]]
     };
+    if(photo){
+        groups["Face Detail & Color"].splice(3,0,["photo_detail","Keep Restoration Resolution",true]);
+        help.photo_detail="Keep a restored face at the restoration model’s resolution until the final paste. Requires True Batch and Single Paste.";
+        help.detection_mode="Enhanced checks the target again on an original-resolution face crop and refines reliable landmarks. Adaptive checks uncertain faces only.";
+        help.cache="Reuse detections and parsing for identical image pixels.";
+        processing.title=processingRow.title="True Batch groups Pixel Boost tiles on one face. Legacy uses the original ReActor paste.";
+    }
     for(const [title,items] of Object.entries(groups)){
         const details=el("details");details.append(el("summary",title));scroll.append(details);
-        if(title==="Performance")details.append(row(bench),benchmarkInfo);
+        if(!photo&&title==="Performance")details.append(row(bench),benchmarkInfo);
         if(title==="Stability & Protection"){
-            const line=row(el("span","Stability Preset"),stabilityPreset,button("Reset",()=>stabilityPreset.onchange(),"Reapply the selected stability settings."));
+            const line=row(el("span",photo?"Protection Preset":"Stability Preset"),stabilityPreset,button("Reset",()=>stabilityPreset.onchange(),"Reapply the selected stability settings."));
             line.title=stabilityPreset.title;details.append(line);
         }
         for(const [key,label,def,values,max,step] of items){
+            if(photo&&["tracking","lock_threshold","temporal","history","nvdec","lp_limit","smart_dual"].includes(key))continue;
             defaults[key]=def;
             const toggle=typeof def==="boolean",value=el("label");
             const field=values?selectBox(values,()=>{}):input(toggle?"checkbox":"range",def,0,max||1,step||.05);
@@ -537,7 +666,7 @@ function mountSwap(node){
     }
     const refs=el("select");refs.multiple=true;refs.size=3;refs.style.width="100%";
     const forget=button("Reset completed list",()=>{
-        for(const k of Object.keys(localStorage))if(k.startsWith("rv13.done."))localStorage.removeItem(k);
+        for(const k of Object.keys(localStorage))if(k.startsWith(photo?"rv19.photo.done.":"rv13.done."))localStorage.removeItem(k);
         status.textContent="Batch history cleared · files kept";
     });
     const batch=el("details");batch.append(el("summary","Batch · reference images"),button("Load input images",async()=>{
@@ -549,6 +678,7 @@ function mountSwap(node){
     scroll.append(batch);
     const sync=()=>{
         checkPreset();
+        if(photo)target.value=cfg(node).photo_target||"Largest";
         processing.value=cfg(node).processing||"Legacy";
         stabilityPreset.value=cfg(node).stability||"Balanced";
         preset.value=cfg(node).preset||"Custom";Object.values(fields).forEach(f=>f());
@@ -556,7 +686,12 @@ function mountSwap(node){
     const w=node.addDOMWidget("rv_panel","RV_PANEL",box,{serialize:false,hideOnZoom:false,getMinHeight:()=>375});
     w.computeSize=width=>[width,375];
     box.style.minHeight="375px";
-    function resize(){ensurePreview();if(node.size[1]<690||node.size[0]<405)node.setSize([Math.max(405,node.size[0]),Math.max(710,node.size[1])]);sync();}
+    function resize(){
+        ensurePreview();
+        if(node.size[1]<(photo?600:690)||node.size[0]<405)
+            node.setSize([Math.max(405,node.size[0]),Math.max(photo?635:710,node.size[1])]);
+        sync();
+    }
     const configured=node.onConfigure;
     node.onConfigure=function(...args){configured?.apply(this,args);queueMicrotask(resize);};
     queueMicrotask(resize);
@@ -583,7 +718,8 @@ function mountSwap(node){
     node.onRemoved=function(...args){api.removeEventListener("rv16.benchmark",tune);api.removeEventListener("rv13.progress",report);return removed?.apply(this,args);};
     node.rvRun=async(kind,keys=[],labels=[])=>{
         try{
-            const load=upstream(node),save=children(node,"RVSave")[0];
+            const load=upstream(node,photo?"original_photo":"video"),save=photo?null:children(node,"RVSave")[0];
+            if(photo&&load?.type!=="RVPhotoLoad")throw Error("Connect Load Image Gallery to original_photo to queue a batch.");
             if(!load)throw Error("Connect Load Video to FaceSwap.");
             if(kind==="batch"&&!keys.length&&!refs.selectedOptions.length)throw Error("Select reference images first.");
             const p=await app.graphToPrompt();
@@ -594,6 +730,23 @@ function mountSwap(node){
                 if(!def)throw Error("Missing input node "+id);
                 sub[id]=def;
                 for(const arg of Object.values(def.inputs))if(Array.isArray(arg)&&p.output[arg[0]])add(arg[0]);
+            }
+            const saveIds=[];
+            if(photo){
+                let hasFinal=false;
+                for(const [id,def] of Object.entries(p.output)){
+                    if(!["SaveImage","PreviewImage"].includes(def.class_type))continue;
+                    let link=def.inputs?.images;
+                    if(!Array.isArray(link))continue;
+                    if(p.output[link[0]]?.class_type==="MaskToImage")link=p.output[link[0]].inputs.mask;
+                    if(!Array.isArray(link)||String(link[0])!==String(node.id))continue;
+                    add(id);
+                    if(link[1]===1){
+                        hasFinal=true;
+                        if(def.class_type==="SaveImage")saveIds.push(id);
+                    }
+                }
+                if(!hasFinal)throw Error("Connect final_image to Save Image or Preview Image.");
             }
             if(save && p.output[save.id])add(save.id);
             // Only include explicit still-image destinations on the preview socket.
@@ -608,7 +761,7 @@ function mountSwap(node){
                 "Connect preview_image to Save Image or video to Preview & Save.":
                 "Connect video to Preview & Save.");
             const selectedRefs=kind==="batch"?Array.from(refs.selectedOptions,o=>o.value):[];
-            const src=upstream(node,"source_image");
+            const src=upstream(node,photo?"reference_image":"source_image");
             if(selectedRefs.length&&(!src||src.type!=="LoadImage"||upstream(node,"face_model")))throw Error("Use Load Image only for multiple references.");
             if(!keys.length)keys=[null];
             if(!selectedRefs.length)selectedRefs.push(null);
@@ -624,8 +777,9 @@ function mountSwap(node){
                         const sep=key.lastIndexOf("/");
                         Object.assign(output[load.id].inputs,{folder:key.slice(0,sep),selected:key.slice(sep+1)});
                         delete settings.lock;
+                        if(photo)delete settings.photo_point;
                     }
-                    if(!output[load.id].inputs.selected)throw Error("Select a video first.");
+                    if(!output[load.id].inputs.selected)throw Error(photo?"Select a photo first.":"Select a video first.");
                     if(ref)output[src.id].inputs.image=ref;
                     if(kind!=="batch"){
                         const v=load.rv13.player;
@@ -645,11 +799,21 @@ function mountSwap(node){
                     }else{
                         args.options=JSON.stringify(settings);
                         const chosen=output[load.id].inputs;
-                        const meta=await request("info",chosen.folder+"/"+chosen.selected);
-                        const data=new TextEncoder().encode(JSON.stringify([output,meta.version]));
+                        const meta=await (photo?photoInfo:request)("info",chosen.folder+"/"+chosen.selected);
+                        const versions=[output,meta.version];
+                        if(photo&&src?.type==="LoadImage"&&!upstream(node,"face_model")){
+                            const reference=output[src.id].inputs.image;
+                            try{versions.push((await photoInfo("info","input/"+reference)).version);}
+                            catch{/* Some Load Image providers use virtual paths. */}
+                        }
+                        const data=new TextEncoder().encode(JSON.stringify(versions));
                         if(crypto.subtle){
                             const id=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data))).join("-");
-                            const done=localStorage.getItem("rv13.done."+id);
+                            if(photo&&saveIds.length){
+                                const record=localStorage.getItem("rv19.photo.done."+id);
+                                if(record&&await photoOutputsExist(record)){skipped++;continue;}
+                            }
+                            const done=!photo&&localStorage.getItem("rv13.done."+id);
                             if(done&&await api.fetchApi("/rvstudio13/info?"+new URLSearchParams({key:"output/"+done})).then(r=>r.ok)){skipped++;continue;}
                             settings.batch=id;
                         }
@@ -662,10 +826,15 @@ function mountSwap(node){
             for(const {output,settings,name} of jobs){
                 if(kind==="batch"){
                     settings.batch_run={run,index:count,total:jobs.length,name};
+                    if(photo)settings.batch_run.photo=true;
                     if(!count)settings.batch_run.names=jobs.map(job=>job.name);
                 }
                 output[node.id].inputs.options=JSON.stringify(settings);
-                await api.queuePrompt(0,{workflow:p.workflow,output});
+                const submission=await api.queuePrompt(0,{workflow:p.workflow,output});
+                if(photo&&settings.batch&&saveIds.length&&submission?.prompt_id){
+                    if(photoJobs.size>=2048)photoJobs.delete(photoJobs.keys().next().value);
+                    photoJobs.set(submission.prompt_id,{id:settings.batch,waiting:new Set(saveIds),files:[]});
+                }
                 count++;
                 status.textContent="Queued "+count+" · skipped "+skipped;
             }
@@ -775,14 +944,17 @@ function comparison(node,box,status,player){
 }
 
 function mount(node,type) {
-    if(type==="RVSwap")return mountSwap(node);
-    const pictures = type==="RVImageViewer";
-    const viewer = pictures || type==="RVViewer", save = type==="RVSave";
+    if(type==="RVSwap"||type==="RVPhotoSwap")return mountSwap(node,type==="RVPhotoSwap");
+    const pictures = type==="RVImageViewer"||type==="RVPhotoLoad";
+    const viewer = type==="RVImageViewer" || type==="RVViewer", save = type==="RVSave";
     const folder=node.widgets?.find(w=>w.name==="folder");
     const selected=node.widgets?.find(w=>w.name==="selected");
     if (!save && (!folder || (!viewer && !selected))) return;
     const host=el("div"), box=el("div");
     host.style.cssText="width:100%;height:100%;pointer-events:auto;";
+    if(type==="RVPhotoLoad"&&app.ui?.settings?.getSettingValue?.("Comfy.VueNodes.Enabled")){
+        host.style.transform="translateY(98px)";
+    }
     host.append(box);
     box.className="rv-panel";
     box.dataset.node=type;
@@ -890,7 +1062,7 @@ function mount(node,type) {
     picker.hidden=true;
     up.title="Parent folder / input / output";
     refresh.title="Refresh server folder";
-    local.title=pictures?"View local images in your browser":viewer?"Play local videos in your browser":"Click to import one clip or Ctrl / Shift + click and Queue selected to import a batch to input/RVImports";
+    local.title=type==="RVPhotoLoad"?"Select local images. Clicking one or queueing selected images copies them to input/RVImports.":pictures?"View local images in your browser":viewer?"Play local videos in your browser":"Click to import one clip or Ctrl / Shift + click and Queue selected to import a batch to input/RVImports";
     local.onclick=()=>{picker.value="";picker.click();};
     header.append(up,dirs,refresh,local,picker);
     box.append(header,grid,status,player);
@@ -922,7 +1094,7 @@ function mount(node,type) {
         grid.replaceChildren();
         for(const f of data.files){
             const {card,img}=cardFor(f.label);
-            img.src=endpoint("thumb",f.key);
+            img.src=pictures?url("images/thumb",f.key,f.v):endpoint("thumb",f.key);
             if(selected.value===f.label)highlight(card);
             card.onclick=()=>{highlight(card);select(data.key,f.label);status.textContent=f.label;play(f.key,f.v,true);};
         }
@@ -947,7 +1119,7 @@ function mount(node,type) {
             status.textContent=data.files.length?data.files.length+(pictures?" images":" videos"):key?"Empty folder · choose another or Local folder…":"Choose input or output above";
             for(const f of data.files){
                 const {card,img}=cardFor(f.label);
-                img.src=tools?endpoint("thumb",f.key)+"&v="+f.v:url(pictures?"images/thumb":"thumb",f.key,f.v);
+                img.src=tools&&!pictures?endpoint("thumb",f.key)+"&v="+f.v:url(pictures?"images/thumb":"thumb",f.key,f.v);
                 if(selected?.value===f.label){highlight(card);play(f.key,f.v,false);}
                 card.onclick=()=>{
                     highlight(card);
@@ -975,7 +1147,7 @@ function mount(node,type) {
         dirs.replaceChildren(new Option("Local · "+(files[0]?.webkitRelativePath.split("/")[0]||"folder"),""));
         up.disabled=false;
         if(selected)select("input","");
-        status.textContent=files.length+(pictures?" local images":viewer?" local videos":" local videos · click to import or Ctrl / Shift + click for batch");
+        status.textContent=files.length+(pictures?(viewer?" local images":" local images · Ctrl / Shift + click for batch"):viewer?" local videos":" local videos · click to import or Ctrl / Shift + click for batch");
         const thumbs=[];
         for(const file of files){
             const blob=URL.createObjectURL(file);
@@ -993,7 +1165,7 @@ function mount(node,type) {
                 const ctl=pending=new AbortController();
                 status.textContent="Importing to input/RVImports…";
                 try{
-                    const data=await importClip(file,ctl.signal);
+                    const data=await importClip(file,ctl.signal,pictures);
                     if(current!==revision || ctl.signal.aborted)return;
                     select(data.folder,data.selected);
                     tools?.current(data.folder+"/"+data.selected);
@@ -1004,6 +1176,7 @@ function mount(node,type) {
                 }
             };
         }
+        if(pictures)tools?.reorder();
         async function worker(){
             while(thumbs.length && current===revision){
                 const [src,img]=thumbs.shift();
@@ -1028,7 +1201,7 @@ function mount(node,type) {
         }
         await Promise.all([worker(),worker()]);
     };
-    if(!viewer&&!standalone)tools=toolsForLoad(node,{box,header,dirs,grid,player,folder,selected,status,change,load,refreshGrid});
+    if(!viewer&&!standalone)tools=toolsForLoad(node,{pictures,box,header,dirs,grid,player,folder,selected,status,change,load,refreshGrid});
     const cb=folder.callback;
     folder.callback=function(...args){cb?.apply(this,args);if(selected)selected.value="";queueMicrotask(load);};
     const onSelect=selected?.callback;
@@ -1055,7 +1228,7 @@ if(standalone){
     const instances=new WeakMap();
     function attach(node,reload=false){
         const type=node.comfyClass||node.type;
-        if(!["RVLoad","RVViewer","RVImageViewer","RVSave","RVSwap"].includes(type))return;
+        if(!["RVLoad","RVViewer","RVImageViewer","RVSave","RVSwap","RVPhotoLoad","RVPhotoSwap"].includes(type))return;
         if(instances.has(node)){
             if(reload)instances.get(node).reload();
             return;
@@ -1064,7 +1237,7 @@ if(standalone){
         try{
             const panel=mount(node,type);
             if(panel)instances.set(node,panel);
-        }catch(error){console.error("[RV Studio 1.8.1]",type,error);}
+        }catch(error){console.error("[RV Studio 1.9.0]",type,error);}
     }
     app.registerExtension({
         name:"RVStudio.Studio130",
@@ -1073,5 +1246,5 @@ if(standalone){
         afterConfigureGraph(){for(const node of app.graph?._nodes||[])attach(node,true);},
         setup(){for(const node of app.graph?._nodes||[])attach(node);}
     });
-    console.info("[RV Studio 1.8.1] Gallery extension loaded");
+    console.info("[RV Studio 1.9.0] Gallery extension loaded");
 }

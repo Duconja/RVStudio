@@ -258,6 +258,7 @@ def prepare(
     cfg=None,
     stats=None,
     anchor=None,
+    photo_target=None,
 ):
     cfg = cfg or {}
     stats = stats or Stats()
@@ -368,6 +369,9 @@ def prepare(
         f"det180|{signature}|{version}|{type(detector)}|{providers}".encode()
     )
 
+    if photo_target is not None:
+        cache.detection_scope += repr(photo_target).encode()
+
     def provider(model):
         session = getattr(model, "session", None)
         return (
@@ -442,7 +446,13 @@ def prepare(
             else:
                 key, data = cache.lookup("detect", img if token is None else token)
                 if data is None:
-                    data = refiner.resolve(img, largest(find(img, True)), find)
+                    faces = find(img, True)
+                    if photo_target is None:
+                        face = largest(faces)
+                    else:
+                        from .photos import choose_face
+                        face = choose_face(faces, photo_target, img.shape)
+                    data = refiner.resolve(img, face, find)
                     if not refiner.disabled:
                         cache.store(key, data)
             return refiner.unpack(img, data)

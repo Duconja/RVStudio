@@ -145,6 +145,15 @@ async def standalone_script(request):
 
 @routes.post("/rvstudio/import")
 async def import_video(request):
+    return await _import_file(request, False)
+
+
+@routes.post("/rvstudio/images/import")
+async def import_image(request):
+    return await _import_file(request, True)
+
+
+async def _import_file(request, image):
     import hashlib
     import tempfile
     import av
@@ -153,7 +162,7 @@ async def import_video(request):
         raise web.HTTPForbidden()
     name = request.query.get("name","")
     suffix = Path(name).suffix.lower()
-    if suffix not in EXT:
+    if suffix not in (IMAGE_EXT if image else EXT):
         raise web.HTTPBadRequest(text="Unsupported extension")
     directory = roots()["input"]/"RVImports"
     directory.mkdir(exist_ok=True)
@@ -167,13 +176,20 @@ async def import_video(request):
                 digest.update(block)
                 await asyncio.to_thread(f.write, block)
         def validate():
+            if image:
+                from PIL import Image
+                with Image.open(temp) as photo:
+                    if photo.format != Image.registered_extensions().get(suffix) or photo.width*photo.height > 64000000:
+                        raise ValueError()
+                    photo.load()
+                return
             with temp.open("rb") as stream, av.open(stream, options={"protocol_whitelist":"file,pipe"}) as container:
                 if not container.streams.video:
                     raise ValueError()
         try:
             await asyncio.to_thread(validate)
         except Exception:
-            raise web.HTTPBadRequest(text="Invalid video")
+            raise web.HTTPBadRequest(text="Invalid image" if image else "Invalid video")
         stem = re.sub(r'[^\w .-]', '_', Path(name).stem).strip(' .')[:60] or 'video'
         target = directory/f"{stem}_{digest.hexdigest()[:16]}{suffix}"
         if not target.exists():
@@ -200,7 +216,19 @@ def image_thumbnail(path, version):
         return buf.getvalue()
 
 
-@routes.get("/rvstudio/images/{kind:list|thumb|view}")
+def image_path(key):
+    parent, _, name = key.rpartition("/")
+    if not name or name.startswith(".") or "\\" in name or ":" in name:
+        raise ValueError("Invalid filename")
+    directory = resolve(parent)
+    path = directory / name
+    if path.is_symlink() or path.suffix.lower() not in IMAGE_EXT or not path.is_file():
+        raise ValueError("Invalid image")
+    path.resolve(strict=True).relative_to(directory)
+    return path
+
+
+@routes.get("/rvstudio/images/{kind:list|thumb|view|info}")
 async def images(request):
     from PIL import Image
 
@@ -208,15 +236,12 @@ async def images(request):
     kind = request.match_info["kind"]
     try:
         if kind == "list":
-            return web.json_response(await asyncio.to_thread(listing, key, IMAGE_EXT))
-        parent, _, name = key.rpartition("/")
-        if not name or name.startswith(".") or "\\" in name or ":" in name:
-            raise ValueError("Invalid filename")
-        directory = resolve(parent)
-        path = directory / name
-        if path.is_symlink() or path.suffix.lower() not in IMAGE_EXT or not path.is_file():
-            raise ValueError("Invalid image")
-        path.resolve(strict=True).relative_to(directory)
+            from .library import files
+            return web.json_response(await asyncio.to_thread(files, key, True))
+        path = image_path(key)
+        if kind == "info":
+            from .library import identify
+            return web.json_response({"version":identify(path)})
         headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"}
         if kind == "view":
             return web.FileResponse(path, headers=headers)

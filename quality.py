@@ -136,7 +136,14 @@ class Restore:
         return model.run(self.net.outputs, args)[0]
 
     def many(
-        self, frames, points, strength, runner=None, stats=None, source_points=None
+        self,
+        frames,
+        points,
+        strength,
+        runner=None,
+        stats=None,
+        source_points=None,
+        retain_detail=False,
     ):
         if not strength:
             return frames
@@ -230,6 +237,18 @@ class Restore:
                     ).astype(np.uint8)
                 mixed = cv2.addWeighted(crop, 1 - strength, result, strength, 0)
                 frame = frames[idx]
+                if retain_detail and self.net and crop.shape[0] > frame.shape[0]:
+                    # Preserve restored detail until the single warp to original photo coordinates.
+                    scale = crop.shape[0] / frame.shape[0]
+                    frame = cv2.warpAffine(
+                        frame,
+                        np.float32([[scale, 0, 0], [0, scale, 0]]),
+                        crop.shape[1::-1],
+                        flags=cv2.INTER_CUBIC,
+                        borderMode=cv2.BORDER_REPLICATE,
+                    )
+                    m = m.copy()
+                    m[:, :2] /= scale
                 # Only a private swap buffer may be changed in place.
                 dst = frame if runner else frame.copy()
                 inv = cv2.invertAffineTransform(m)

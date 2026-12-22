@@ -1,20 +1,22 @@
-# RV Studio 1.8.1 for ComfyUI
+# RV Studio 1.9.0 for ComfyUI
 
-Five ComfyUI nodes for ReActor video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
+Seven ComfyUI nodes for ReActor photo and video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
-[Download the node pack](https://github.com/Duconja/RVStudio/archive/refs/heads/main.zip) · [Example workflow](examples/RVStudio-Video-Face-Swap.json) · [Installation](#installation)
+[Download the node pack](https://github.com/Duconja/RVStudio/archive/refs/heads/main.zip) · [Photo workflow](examples/RVStudio-Image-Face-Swap.json) · [Video workflow](examples/RVStudio-Video-Face-Swap.json) · [Installation](#installation)
 
 ## What's included
 
 | Node | What it does |
 | --- | --- |
+| **Load Image Gallery** | Pick full-resolution target photos, choose a face and queue local or server selections. |
+| **ReActor Image FaceSwap** | Transfer an identity to one face per photo and return the original, final RGB image and applied mask. |
 | **Load Video** | Browse thumbnails, preview clips on hover, set IN and OUT points, and select a face to follow. |
 | **ReActor FaceSwap** | Swap a face using a reference image or ReActor face model. Preview one frame or a short clip before processing the full selection. |
 | **Preview & Save** | Compare the original and processed video with a split view, inspect masks, and export MP4 with audio. |
 | **Video Gallery** | Browse and play videos independently without running a workflow. |
 | **Image Gallery** | Browse image thumbnails and open the selected image in a resizable panel. |
 
-The example connects Load Image and Save Image to FaceSwap. Both galleries sit independently on the right. The video sockets use the pack's own `RV_VIDEO` type.
+The video example connects Load Image and Save Image to FaceSwap. Both galleries sit independently on the right. The video sockets use the pack's own `RV_VIDEO` type.
 
 ## Installation
 
@@ -40,6 +42,28 @@ If you use another environment, run the pip command with the Python executable t
 3. For Windows Portable, run [install_windows_portable.bat](install_windows_portable.bat). Otherwise install the requirements using your ComfyUI Python environment.
 
 Restart ComfyUI, refresh the browser with **Ctrl+F5**, and drag [RVStudio-Video-Face-Swap.json](examples/RVStudio-Video-Face-Swap.json) onto the canvas. For future Git updates, run `git -C custom_nodes/RVStudio pull --ff-only` from the ComfyUI root.
+
+## Swap a photo
+
+1. Drag [RVStudio-Image-Face-Swap.json](examples/RVStudio-Image-Face-Swap.json) into ComfyUI. In **Choose target photos**, click a thumbnail. Use the folder menu or **Local folder**. The active image scales with the node. **Open gallery** expands it.
+2. Choose the identity in **Reference identity** (the built-in Load Image node). Alternatively disconnect it and attach a ReActor **FACE_MODEL** to **face_model**. The face model takes precedence. With a reference photo the largest detected face supplies the identity.
+3. Leave **Quality** selected to begin. In a group photo, press **Pick face** and click inside the intended face. **Clear point** returns to the largest, leftmost or rightmost face rule. Choosing a new photo clears the point.
+4. Use ComfyUI **Queue**. Compare the original, result and mask. The example saves the final PNG under `output/RVStudio`. Change the Save Image prefix to choose a different destination.
+
+The photo node also accepts a standard ComfyUI IMAGE directly. Its three outputs are `original_photo` (IMAGE), `final_image` (IMAGE) and `swap_mask` (MASK). White means fully swapped, gray means blended and black preserves original pixels. An automatically selected target with no usable face returns the input and an empty mask. A missed manual point raises an error to avoid swapping a different person.
+
+### Photo quality
+
+**Quality** uses Enhanced crop detection, mesh alignment, Pixel Boost 256, Balanced expression transfer, Hybrid masking, full dual parsing and adaptive mouth protection. Color Match starts at 45%, Original Texture at 10% and Adaptive restoration strength at 30%. **Keep Restoration Resolution** carries compatible restored crops at their model resolution through the final paste in True Batch with Single Paste. It does not enlarge the original canvas.
+
+**Ultra** uses Pixel Boost 384 and LivePortrait. Compare it with Quality on your source photo. Strong restoration, expression changes and texture transfer can change the apparent identity. Reduce these settings if the result looks overprocessed. All five presets allow manual overrides. Photographs use independent alignment and masks. Optical flow, temporal mask history and video decoding are omitted.
+
+### Photo batches
+
+- Select thumbnails with **Ctrl / Cmd + click** or **Shift + click**, or filter by name and use **Select visible**. Click **Queue selected** once. Each photo gets its own ComfyUI job, so portraits and landscapes can retain different dimensions. Each uses the Face Selection rule, ignoring the manual point. Choose **Batch · reference images** to queue combinations with multiple Load Image references.
+- The gallery queues directly connected **Save Image** or **Preview Image** destinations, including the optional mask through **Mask to Image**. Connect `final_image` directly to one of these. Normal ComfyUI Queue can run custom downstream graphs.
+- The terminal counts processed photos. On localhost or HTTPS, the browser can remember Save Image outputs after receiving the execution event. Queuing the same batch checks those files and skips existing results. Preview-only runs are not remembered. Use **Reset completed list** to repeat a batch, especially after replacing a model. This keeps saved files.
+- Clicking a local photo or queueing a local selection imports the chosen files to `input/RVImports` on the server. Browser-only Image Gallery remains separate. Photo loading uses EXIF orientation, RGB and the first frame of animated files, up to 64 megapixels. Available formats depend on Pillow. Use images you have permission to process.
 
 ## Try a short clip
 
@@ -251,6 +275,6 @@ venv\Scripts\python.exe custom_nodes\RVStudio\assets.py --liveportrait
 
 Run `python tests/smoke.py` from the RVStudio directory in your ComfyUI environment. The offline test uses synthetic video to check registration, workflow connections, frame selection, previews, audio, export, caching and Pixel Boost sample assembly.
 
-Run `python tests/test_detection.py` for detection and overlay checks. Run `python tests/test_batch.py` for static ONNX conversion, Pixel Boost reconstruction, ordering, fallback and memory retry checks. This requires ONNX and PyTorch. Expression and mask models were tested on CPU. Video integration tests used a simulated ReActor swap. Gallery tests used ComfyUI frontend 1.61.20 with a simulated backend. A full Windows installation, RTX 3060 CUDA processing and NVENC have not been verified in that test environment.
+Run `python tests/test_photos.py` for still image contracts, orientation, target choice and workflow links. Run `python tests/test_detection.py` for detection and overlay checks. Run `python tests/test_batch.py` for static ONNX conversion, Pixel Boost reconstruction, ordering, fallback and memory retry checks. This requires ONNX and PyTorch. Expression and mask models were tested on CPU. Video integration tests used a simulated ReActor swap. Gallery tests used ComfyUI frontend 1.61.20 with a simulated backend. A full Windows installation, RTX 3060 CUDA processing and NVENC have not been verified in that test environment.
 
 LivePortrait modules in `lp/` come from [KwaiVGI/LivePortrait](https://github.com/KwaiVGI/LivePortrait/tree/main/src/modules) under the [MIT license](lp/LICENSE). [LivePortrait weights](https://huggingface.co/KlingTeam/LivePortrait), [MediaPipe ONNX](https://huggingface.co/senty-au/face_landmarks_detector-ONNX) and [BiSeNet and XSeg](https://github.com/facefusion/facefusion-assets/releases/tag/models-3.1.0) have their own terms. Model weights are downloaded separately. Use footage and likenesses you have permission to use.

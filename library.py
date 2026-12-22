@@ -64,7 +64,8 @@ def inspect(path):
     return data
 
 
-def files(key):
+def files(key, pictures=False):
+    from .gallery import IMAGE_EXT, image_path
     raw = key.strip().strip('"')
     # Accept pasted native paths only under configured roots.
     if raw and Path(raw).is_absolute():
@@ -77,10 +78,10 @@ def files(key):
             break
         else:
             raise ValueError("Add this folder to RV_VIDEO_ROOTS")
-    data = listing(key)
+    data = listing(key, IMAGE_EXT) if pictures else listing(key)
     data["key"] = key
     for f in data["files"]:
-        stat = resolve(f["key"], True).stat()
+        stat = (image_path(f["key"]) if pictures else resolve(f["key"], True)).stat()
         f.update(size=stat.st_size, mtime=stat.st_mtime)
     return data
 
