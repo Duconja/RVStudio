@@ -1,6 +1,6 @@
 # RV Studio v2 for ComfyUI
 
-Eleven ComfyUI nodes for camera effects, photo and video face swapping, and building ReActor face models. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
+Twelve ComfyUI nodes for camera effects, photo and video face swapping, and building ReActor face models. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
 [Download the node pack](https://github.com/Duconja/RVStudio/archive/refs/heads/main.zip) · [Studio FX workflow](examples/RVStudio-Camera-Realism.json) · [Phone Camera FX workflow](examples/RVStudio-Phone-Camera-FX.json) · [Identity Builder workflow](examples/RVStudio-Identity-Builder.json) · [Photo workflow](examples/RVStudio-Image-Face-Swap.json) · [Video workflow](examples/RVStudio-Video-Face-Swap.json) · [Video references workflow](examples/RVStudio-Video-References.json) · [Installation](#installation)
 
@@ -11,6 +11,7 @@ Eleven ComfyUI nodes for camera effects, photo and video face swapping, and buil
 | **[Studio FX](#studio-fx)** | Finish photos and image batches with 12 camera and film effects. Choose a look and adjust one strength slider. |
 | **[Phone Camera FX](#phone-camera-fx)** | Simulate ten phone, webcam and sharing effects with one strength slider. |
 | **[Identity Builder](docs/identity-builder.md)** | Create one standard ReActor face model from a clip or photos. Automatically compare blends and reference weights. |
+| **[Image FaceSwap Add-ons](#image-faceswap-add-ons)** | Match hair colour and adjust crown and side volume using a reference photo. |
 | **Load Image Gallery** | Pick full-resolution target photos, choose a face and queue local or server selections. |
 | **ReActor Image FaceSwap** | Transfer an identity to one face per photo and return the original, final RGB image and applied mask. |
 | **Extract Video References** | Save 1–100 evenly spaced video frames and send them directly to Image FaceSwap. |
@@ -21,6 +22,17 @@ Eleven ComfyUI nodes for camera effects, photo and video face swapping, and buil
 | **Image Gallery** | Browse image thumbnails and open the selected image in a resizable panel. |
 
 The video example connects Load Image and Save Image to FaceSwap. Both galleries sit independently on the right. The video sockets use the pack's own `RV_VIDEO` type.
+
+## Image FaceSwap Add-ons
+
+[Open the hair transfer workflow](examples/RVStudio-Hair-Transfer.json) or connect **RV • Image FaceSwap Add-ons** to the optional `additional_settings` input of **RV • ReActor Image FaceSwap**. Connect a clear photo showing the full hairstyle to `reference_image`. If a ReActor face model is also connected, it supplies identity and the photo supplies hair. A face model alone has no hair data.
+
+- **Hair Color** shifts the existing hair towards the reference tone while preserving variations in lighting.
+- **Hair Volume** compares crown height and side width relative to eye spacing. It gently warps the existing outline. It cannot create a new hairstyle or lengthen hair.
+
+Both switches default to off. The example enables both. Disconnecting the add-on or turning both off preserves the original pipeline. The video node is unchanged.
+
+Active hair adjustments use the existing BiSeNet parser, including when Basic face masking is selected. The first reference photo is analyzed once per batch. If the parser cannot isolate hair, the face swap still runs. Cropped hair, hats, groups, loose strands and extreme angles can reduce accuracy. Colour fades near the crop boundary for long hair. The output mask includes the adjusted hair region.
 
 ## Phone Camera FX
 

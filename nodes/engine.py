@@ -259,6 +259,7 @@ def prepare(
     stats=None,
     anchor=None,
     photo_target=None,
+    hair_settings=None,
 ):
     cfg = cfg or {}
     stats = stats or Stats()
@@ -279,12 +280,14 @@ def prepare(
         raise FileNotFoundError(
             f"Install ReActor INSwapper at {weights} or set RV_INSWAPPER."
         )
-    if face_model is None:
+    if face_model is None or hair_settings:
         rgb = source_image[0, ..., :3].detach().cpu().numpy()
         bgr = cv2.cvtColor(
             np.clip(rgb * 255, 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR
         )
-        face_model = largest(reactor.analyze_faces(bgr))
+        reference_face = largest(reactor.analyze_faces(bgr))
+        if face_model is None:
+            face_model = reference_face
     if face_model is None or getattr(face_model, "normed_embedding", None) is None:
         raise ValueError(
             "No usable source face. Check the image or ReActor FACE_MODEL."
@@ -326,6 +329,12 @@ def prepare(
             root, occlusion == "Hybrid", opt, batch and cfg.get("gpu_masks", True)
         )
     )
+    hair = None
+    if hair_settings:
+        from .hair import HairTransfer
+
+        parser = masks if masks.net else Masks(root, False, opt)
+        hair = HairTransfer(parser, bgr, reference_face, hair_settings)
     history = History(opt["history"]) if opt["temporal"] and opt["history"] else None
     print("[RV] Mask protection", opt)
     method = None
@@ -455,7 +464,10 @@ def prepare(
                     data = refiner.resolve(img, face, find)
                     if not refiner.disabled:
                         cache.store(key, data)
-            return refiner.unpack(img, data)
+            kps = refiner.unpack(img, data)
+            if hair is not None:
+                hair.locate(img, kps)
+            return kps
 
     def cached_masks(crop):
         return masks.analyze(cache, [crop])[0][0]
@@ -572,6 +584,7 @@ def prepare(
         if batch:
             process.group.index = process.group.grace = 0
 
+    process.hair = hair
     process.reset = reset
     process.stats = stats
     process.frame_keys = cache.db is not None and anchor is None

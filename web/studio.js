@@ -1400,7 +1400,7 @@ if(standalone){
         try{
             const panel=mount(node,type);
             if(panel)instances.set(node,panel);
-        }catch(error){console.error("[RV Studio 2.3.0]",type,error);}
+        }catch(error){console.error("[RV Studio 2.4.0]",type,error);}
     }
     app.registerExtension({
         name:"RVStudio.Studio130",
@@ -1409,5 +1409,5 @@ if(standalone){
         afterConfigureGraph(){for(const node of app.graph?._nodes||[])attach(node,true);},
         setup(){for(const node of app.graph?._nodes||[])attach(node);}
     });
-    console.info("[RV Studio 2.3.0] Gallery extension loaded");
+    console.info("[RV Studio 2.4.0] Gallery extension loaded");
 }

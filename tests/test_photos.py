@@ -7,7 +7,7 @@ import sys
 import tempfile
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from aiohttp import web
 import numpy as np
@@ -153,7 +153,9 @@ class PhotoTests(unittest.TestCase):
                 ) as png:
                     self.assertEqual(png.getpixel((0, 0)), (expected[i], 2, 3))
         with patch.object(
-            self.rv.nodes.references, "reference_detector", return_value=lambda img: None
+            self.rv.nodes.references,
+            "reference_detector",
+            return_value=lambda img: None,
         ):
             result = node.extract(path, 2, "Interval center", True)
             folder = (path.parent / result["result"][2]).parent.parent
@@ -224,6 +226,61 @@ class PhotoTests(unittest.TestCase):
         )
         self.assertIn([4, 5, 1, 3, 0, "IMAGE"], graph["links"])
         self.assertIn([5, 5, 2, 4, 1, "STRING"], graph["links"])
+
+    def test_addon_schema(self):
+        node = self.rv.NODE_CLASS_MAPPINGS["RVPhotoAddons"]
+        self.assertEqual(
+            list(node.INPUT_TYPES()["required"]), ["hair_color", "hair_volume"]
+        )
+        self.assertEqual(
+            node.RETURN_TYPES[0],
+            self.rv.PhotoSwap.INPUT_TYPES()["optional"]["additional_settings"][0],
+        )
+        self.assertNotIn("additional_settings", self.rv.Swap.INPUT_TYPES()["optional"])
+        flow = json.loads((ROOT / "examples/RVStudio-Hair-Transfer.json").read_text())
+        self.assertIn([7, 8, 0, 3, 3, "RV_PHOTO_SETTINGS"], flow["links"])
+        with self.assertRaisesRegex(ValueError, "reference_image"):
+            self.rv.PhotoSwap().swap(
+                torch.zeros((1, 20, 20, 3)),
+                face_model=object(),
+                additional_settings=node().settings(True, False)[0],
+            )
+
+    def test_hair_transfer(self):
+        hair = self.rv.nodes.hair
+        y, x = np.indices((512, 512))
+
+        def logits(width):
+            out = np.zeros((1, 19, 512, 512), np.float32)
+            out[0, 17] = (x - 256) ** 2 + (y - 220) ** 2 < width**2
+            out[0, 1] = 2 * ((x - 256) ** 2 + (y - 255) ** 2 < 78**2)
+            return [out]
+
+        net = Mock()
+        parser = NS(net=net, standard=True, input=lambda crop: crop)
+        face = NS(kps=np.float32([[90, 128], [134, 128]]))
+        frame = np.full((248, 224, 3), 60, np.uint8)
+        for color, volume in [(True, False), (False, True), (True, True)]:
+            net.run.reset_mock()
+            net.run.side_effect = [logits(155), logits(116), logits(0)]
+            opts = self.rv.PhotoAddons().settings(color, volume)[0]
+            transfer = hair.HairTransfer(parser, frame + 65, face, opts)
+            transfer.locate(frame, face.kps)
+            dst = np.tile(
+                np.linspace(0.15, 0.65, 224, dtype=np.float32)[None, :, None],
+                (248, 1, 3),
+            )
+            before = dst.copy()
+            mask = np.zeros((248, 224), np.float32)
+            transfer.apply(dst, mask)
+            self.assertGreater(mask.sum(), 0)
+            self.assertTrue(np.array_equal(dst[mask == 0], before[mask == 0]))
+            self.assertTrue(np.array_equal(dst[128, 112], before[128, 112]))
+            self.assertTrue(np.any(dst != before))
+            transfer.locate(frame, face.kps)
+            self.assertIsNone(transfer.target)
+            transfer.apply(before, mask)
+            self.assertEqual(net.run.call_count, 3)
 
     def test_workflow(self):
         flow = json.loads(

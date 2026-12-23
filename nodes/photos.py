@@ -153,7 +153,7 @@ class PhotoSwap:
     FUNCTION = "swap"
     RETURN_TYPES = ("IMAGE", "IMAGE", "MASK")
     RETURN_NAMES = ("original_photo", "final_image", "swap_mask")
-    DESCRIPTION = "Swap one face per photo using a reference image or a ReActor face model. White in swap_mask means the swap is visible."
+    DESCRIPTION = "Swap one face per photo using a reference image or a ReActor face model. White in swap_mask means the swap or hair adjustment is applied."
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -181,6 +181,12 @@ class PhotoSwap:
                     },
                 ),
                 "face_model": schema["optional"]["face_model"],
+                "additional_settings": (
+                    "RV_PHOTO_SETTINGS",
+                    {
+                        "tooltip": "Optional Image FaceSwap Add-ons. Hair uses reference_image even when a face model is connected."
+                    },
+                ),
                 "options": (
                     "STRING",
                     {"default": json.dumps(QUALITY, separators=(",", ":"))},
@@ -197,6 +203,7 @@ class PhotoSwap:
         reference_image=None,
         face_model=None,
         options="{}",
+        additional_settings=None,
     ):
         from comfy.utils import ProgressBar
         from comfy.model_management import (
@@ -213,6 +220,16 @@ class PhotoSwap:
             or not len(original_photo)
         ):
             raise ValueError("Expected a non-empty RGB IMAGE tensor [B,H,W,C].")
+        hair = (
+            additional_settings
+            if additional_settings
+            and any(additional_settings.get(k) for k in ("hair_color", "hair_volume"))
+            else None
+        )
+        if hair and reference_image is None:
+            raise ValueError(
+                "Hair Color and Hair Volume need reference_image. A ReActor face model does not contain hair."
+            )
         cfg = settings(options)
         target = cfg.get("photo_target", "Largest")
         if cfg.get("photo_point") is not None:
@@ -235,6 +252,7 @@ class PhotoSwap:
                 occlusion,
                 cfg,
                 photo_target=target,
+                hair_settings=hair,
             )
             try:
                 for i, image in enumerate(images):
@@ -260,6 +278,8 @@ class PhotoSwap:
                         dst = output[i].numpy()[roi][..., :3]
                         active = alpha > 0
                         dst[active] = result[roi][active, ::-1].astype(np.float32) / 255
+                        if hair:
+                            process.hair.apply(output[i].numpy(), masks[i].numpy())
                     else:
                         print(
                             f"[RV] Photo {i + 1}: no usable target face. Returning original and empty mask."
