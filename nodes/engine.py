@@ -280,7 +280,8 @@ def prepare(
         raise FileNotFoundError(
             f"Install ReActor INSwapper at {weights} or set RV_INSWAPPER."
         )
-    if face_model is None or hair_settings:
+    bgr = reference_face = None
+    if face_model is None or (hair_settings and source_image is not None):
         rgb = source_image[0, ..., :3].detach().cpu().numpy()
         bgr = cv2.cvtColor(
             np.clip(rgb * 255, 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR
@@ -330,7 +331,7 @@ def prepare(
         )
     )
     hair = None
-    if hair_settings:
+    if hair_settings and source_image is not None:
         from .hair import HairTransfer
         from .hair_matte import PortraitMatte
 
@@ -602,7 +603,16 @@ def prepare(
         from .head import HeadMorph
         from .photos import choose_face
 
-        morph = HeadMorph(make_mesh(), points, bgr, reference_face, hair)
+        geometry = hair_settings.get("geometry") if source_image is None else None
+        parser = None
+        if geometry is not None and geometry.line is not None:
+            try:
+                parser = masks if masks.net else Masks(root, False, opt)
+            except Exception as exc:
+                print(f"[RV] Skipping optional hairline: {exc}")
+        morph = HeadMorph(
+            make_mesh(), points, bgr, reference_face, hair, geometry, parser
+        )
 
         def apply_morph(frame):
             face = choose_face(find(frame, True), photo_target, frame.shape)

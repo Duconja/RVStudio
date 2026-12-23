@@ -144,7 +144,10 @@ class BuilderTests(unittest.TestCase):
 
     def test_output(self):
         x = torch.rand((2, 128, 128, 3))
+        data = np.ones(55, np.float32)
+        data[48:50] = [1.65, 0]
         with (
+            patch.object(self.impl.model_geometry, "build", side_effect=[None, data]),
             patch.object(self.impl, "find_reactor", return_value=str(ROOT)),
             patch.object(sys, "path", list(sys.path)),
         ):
@@ -154,6 +157,12 @@ class BuilderTests(unittest.TestCase):
                 )
                 model, refs, grid = result["result"]
                 self.assertEqual(model.bbox[-1], 80)
+                if _ == 0:
+                    first = model
+                else:
+                    np.testing.assert_array_equal(model.rv_head_v1, data)
+                    for key in first:
+                        np.testing.assert_array_equal(first[key], model[key])
                 self.assertEqual(refs.shape[-3:], (256, 256, 3))
                 self.assertEqual(grid.shape[0], 1)
                 row = result["ui"]["rv_identity"][0]
@@ -161,7 +170,12 @@ class BuilderTests(unittest.TestCase):
                 json.dumps(row)
         files = list((Path(self.tmp.name) / "reactor/faces").glob("*.safetensors"))
         self.assertEqual(len(files), 2)
-        self.assertEqual(set(load_file(str(files[0]))), set(face()))
+        plain, extended = sorted([load_file(str(f)) for f in files], key=len)
+        self.assertEqual(set(plain), set(face()))
+        self.assertEqual(set(extended), set(plain) | {"rv_head_v1"})
+        np.testing.assert_array_equal(extended["rv_head_v1"].numpy(), data)
+        for key in plain:
+            self.assertTrue(torch.equal(plain[key], extended[key]))
         workflow = json.loads(
             (ROOT / "examples/RVStudio-Identity-Builder.json").read_text()
         )

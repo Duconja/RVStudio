@@ -15,6 +15,7 @@ import numpy as np
 from tqdm import tqdm
 
 from .paths import find_reactor
+from . import model_geometry
 from .gallery import resolve
 from .photos import PhotoLoad
 from .identity_search import (
@@ -144,6 +145,8 @@ def export_model(face, name):
             "Full ReActor buffalo_l is required, including landmarks and genderage."
         )
     values = {k: torch.tensor(face[k]).contiguous() for k in keys}
+    if model_geometry.KEY in face:
+        values[model_geometry.KEY] = torch.tensor(face[model_geometry.KEY])
     pending = folder / (uuid4().hex + ".part")
     try:
         save_file(values, str(pending))
@@ -198,7 +201,7 @@ class IdentityBuilder:
                     "BOOLEAN",
                     {
                         "default": True,
-                        "tooltip": "Write a standard ReActor safetensors file.",
+                        "tooltip": "Save the winning ReActor identity and available RV head geometry in one safetensors file.",
                     },
                 ),
                 "save_references": (
@@ -416,6 +419,13 @@ class IdentityBuilder:
             write_png(temp / filename, img)
             previews.append(filename)
         check()
+        geometry = model_geometry.build(refs, root, points, check)
+        check()
+        if geometry is not None:
+            face[model_geometry.KEY] = geometry
+        else:
+            print("[RV] No reliable head geometry. Using standard ReActor model.")
+        report["head_geometry"] = geometry is not None
         report["model"] = export_model(face, name) if save_model else None
         if save_report:
             (folder / "report.json").write_text(

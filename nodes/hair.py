@@ -11,7 +11,7 @@ class PhotoAddons:
     RETURN_TYPES = ("RV_PHOTO_SETTINGS",)
     RETURN_NAMES = ("additional_settings",)
     FUNCTION = "settings"
-    DESCRIPTION = "Use reference_image for hair and outer head shape. A FACE_MODEL alone has no image geometry."
+    DESCRIPTION = "Use a photo for hair. Head Morph uses the photo first, then geometry from RV Identity Builder."
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -35,7 +35,7 @@ class PhotoAddons:
                     "BOOLEAN",
                     {
                         "default": False,
-                        "tooltip": "Match visible jaw, chin, temples and hairline using a 3D face mesh. Requires reference_image. Extreme angles may be skipped.",
+                        "tooltip": "Match visible jaw, chin, temples and hairline using a 3D face mesh. Uses reference_image or RV model geometry. Extreme angles may be skipped.",
                     },
                 ),
             }

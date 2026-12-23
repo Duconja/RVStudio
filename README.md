@@ -25,7 +25,7 @@ The video example connects Load Image and Save Image to FaceSwap. Both galleries
 
 ## Image FaceSwap Add-ons
 
-[Open the hair transfer workflow](examples/RVStudio-Hair-Transfer.json) or connect **RV • Image FaceSwap Add-ons** to the optional `additional_settings` input of **RV • ReActor Image FaceSwap**. Connect a clear photo showing the full hairstyle to `reference_image`. If a ReActor face model is also connected, it supplies identity and the photo supplies hair and contour measurements. A face model alone has no visible hairline or head outline.
+[Open the hair transfer workflow](examples/RVStudio-Hair-Transfer.json) or connect **RV • Image FaceSwap Add-ons** to the optional `additional_settings` input of **RV • ReActor Image FaceSwap**. Connect a clear photo showing the full hairstyle to `reference_image`. If a ReActor face model is also connected, it supplies identity and the photo supplies hair and contour measurements. Without a photo, Head Morph uses embedded geometry from new RV Identity Builder models. Classic models fall back to a standard swap. Hair Color and Hair Volume require a photo and are skipped without one.
 
 - **Hair Color** shifts the existing hair towards the reference tone while preserving variations in lighting.
 - **Hair Volume** compares crown height and side width relative to eye spacing. Small adjustments remain linear. Larger increases taper toward 18% of eye spacing per side and 14% at the crown. The existing reduction limits are unchanged. It cannot create a new hairstyle or lengthen hair.

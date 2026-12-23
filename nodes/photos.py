@@ -177,14 +177,14 @@ class PhotoSwap:
                 "reference_image": (
                     "IMAGE",
                     {
-                        "tooltip": "Identity from the largest face in the first reference photo."
+                        "tooltip": "With a model, the first photo overrides head geometry and supplies hair. Without a model it also supplies identity."
                     },
                 ),
                 "face_model": schema["optional"]["face_model"],
                 "additional_settings": (
                     "RV_PHOTO_SETTINGS",
                     {
-                        "tooltip": "Optional Image FaceSwap Add-ons. Hair and Head Morph use reference_image even when a face model is connected."
+                        "tooltip": "Head Morph uses the reference photo first, then RV model geometry. Hair effects require a photo."
                     },
                 ),
                 "options": (
@@ -230,9 +230,16 @@ class PhotoSwap:
             else None
         )
         if hair and reference_image is None:
-            raise ValueError(
-                "Hair and Head Morph need reference_image. A ReActor face model has no hair or contour image."
+            from .model_geometry import decode
+
+            geometry = decode(face_model) if hair.get("head_morph") else None
+            hair = (
+                dict(head_morph=True, geometry=geometry)
+                if geometry is not None
+                else None
             )
+            if hair is None:
+                print("[RV] No applicable photo add-ons. Using standard swap.")
         cfg = settings(options)
         target = cfg.get("photo_target", "Largest")
         if cfg.get("photo_point") is not None:

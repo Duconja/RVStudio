@@ -240,12 +240,39 @@ class PhotoTests(unittest.TestCase):
         self.assertNotIn("additional_settings", self.rv.Swap.INPUT_TYPES()["optional"])
         flow = json.loads((ROOT / "examples/RVStudio-Hair-Transfer.json").read_text())
         self.assertIn([7, 8, 0, 3, 3, "RV_PHOTO_SETTINGS"], flow["links"])
-        with self.assertRaisesRegex(ValueError, "reference_image"):
-            self.rv.PhotoSwap().swap(
-                torch.zeros((1, 20, 20, 3)),
-                face_model=object(),
-                additional_settings=node().settings(True, False)[0],
-            )
+
+    def test_model_geometry_priority(self):
+        addon = self.rv.PhotoAddons().settings(True, True, True)[0]
+        img = torch.zeros((1, 20, 20, 3))
+
+        def prepared(model, photo=None, settings=addon):
+            with patch.object(
+                self.engine, "prepare", side_effect=StopIteration
+            ) as start:
+                with self.assertRaises(StopIteration):
+                    self.rv.PhotoSwap().swap(
+                        img,
+                        face_model=model,
+                        reference_image=photo,
+                        additional_settings=settings,
+                    )
+                self.assertIs(start.call_args.args[1], model)
+                return start.call_args.kwargs["hair_settings"]
+
+        self.assertIsNone(prepared(object()))
+        self.assertIs(prepared(object(), img), addon)
+        for value in [np.full(55, np.nan), np.ones(56), np.zeros(55)]:
+            self.assertIsNone(prepared(NS(rv_head_v1=value)))
+        data = np.ones(55, np.float32)
+        data[48:50] = [1.6, 0]
+        model = NS(rv_head_v1=data)
+        self.assertIs(prepared(model, img), addon)
+        self.assertIsNone(prepared(model, settings=None))
+        self.assertIsNone(prepared(model, settings=dict(hair_color=True)))
+        opt = prepared(model)
+        self.assertEqual(set(opt), {"head_morph", "geometry"})
+        self.assertAlmostEqual(opt["geometry"].length, 1.6)
+        self.assertIsNotNone(opt["geometry"].line)
 
     def test_cheek_expansion(self):
         head = importlib.import_module(self.rv.__name__ + ".nodes.head")
@@ -270,12 +297,6 @@ class PhotoTests(unittest.TestCase):
         head = importlib.import_module(self.rv.__name__ + ".nodes.head")
         node = self.rv.NODE_CLASS_MAPPINGS["RVPhotoAddons"]()
         self.assertFalse(node.settings(False, False)[0]["head_morph"])
-        with self.assertRaisesRegex(ValueError, "reference_image"):
-            self.rv.PhotoSwap().swap(
-                torch.zeros((1, 20, 20, 3)),
-                face_model=object(),
-                additional_settings=node.settings(False, False, True)[0],
-            )
         x = np.zeros((478, 3), np.float32)
         x[[33, 133, 159, 145], 0] = -40
         x[[263, 362, 386, 374], 0] = 40

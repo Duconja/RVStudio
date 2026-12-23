@@ -1,6 +1,7 @@
 """Local outer contour transfer using MediaPipe's weak-perspective XYZ mesh."""
 
 from dataclasses import dataclass
+from .model_geometry import Geometry
 
 import cv2
 import numpy as np
@@ -144,6 +145,8 @@ def hairline(shape, hair):
 
 def profile(shape):
     """Symmetric vertical and depth profile in units of 3D eye separation."""
+    if isinstance(shape, Geometry):
+        return shape.profile
     center = shape.xyz[[33, 133, 159, 145, 263, 362, 386, 374]].mean(0)
     mid = shape.xyz[PAIRS].mean(1)
     local = (mid - center) @ shape.axes.T / shape.scale
@@ -207,6 +210,8 @@ def controls(a, b):
 
 def proportions(shape):
     # Distances measured along the head's vertical axis in eye-spacing units.
+    if isinstance(shape, Geometry):
+        return shape.proportions
     x = shape.xyz
     eyes = x[[33, 133, 159, 145, 263, 362, 386, 374]].mean(0)
     nose, lip, lower, chin = (x[[2, 13, 17, 152]] - eyes) @ shape.axes[1] / shape.scale
@@ -346,8 +351,12 @@ def warp(frame, a, b, strength=1.0):
 
 
 class HeadMorph:
-    def __init__(self, mesh, points, source, face, hair):
+    def __init__(self, mesh, points, source, face, hair, geometry=None, parser=None):
         self.mesh, self.points, self.hair = mesh, points, hair
+        self.parser = parser
+        if geometry is not None:
+            self.reference = geometry
+            return
         self.reference = (
             fit(source, face.kps, mesh, points) if face is not None else None
         )
@@ -369,8 +378,13 @@ class HeadMorph:
             print("[RV] Unreliable target geometry. Skipping Head Morph.")
             return frame, None
         if self.reference.line is not None:
-            self.hair.locate(frame, kps)
-            shape.line = hairline(shape, self.hair.target)
+            if self.hair is not None:
+                self.hair.locate(frame, kps)
+                shape.line = hairline(shape, self.hair.target)
+            elif self.parser is not None:
+                from .hair import analyze
+
+                shape.line = hairline(shape, analyze(self.parser, frame, kps))
         target = proportions(self.reference)
         before = proportions(shape)
         for strength in (1.0, 0.55):

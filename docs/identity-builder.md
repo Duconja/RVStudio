@@ -12,6 +12,14 @@ Build one standard ReActor face model from a video, a photo, or a collection of 
 
 The largest detected face in each frame is used. There is no identity selector, clustering or tracking. Avoid scenes with other people.
 
+## Head geometry for Image FaceSwap
+
+After all scores and the winner are final, the builder measures up to 20 approved reference crops using Face Mesh. It takes median pose-normalized measurements, favoring relaxed mouths. It checks up to five crops with BiSeNet for a visible hairline. Both models download on first use if missing. The same pose filters still apply, so rejected profile shots do not contribute. This estimates contours from visible landmarks and does not reconstruct a complete 3D head.
+
+The optional `rv_head_v1` tensor stores 55 float32 measurements in the same file and on the live `FACE_MODEL` output. No source image is embedded. If the mesh is unavailable or unreliable, the regular identity still works. Third-party tools that re-save only standard ReActor fields can drop this extension.
+
+Connect the live model or use ReActor Load Face Model. Enable **Head Morph** on Image FaceSwap Add-ons. A connected reference photo always supplies the shape while the model supplies identity. With no photo the node uses stored geometry if available, otherwise it performs a standard swap. Hair color and volume still require a photo. Older models can be rebuilt from the original material to add geometry.
+
 ## Several files, one model
 
 Ctrl-click thumbnails or Shift-click a range in the connected galleries. Press **Build selected** on the builder. Highlighted files in each gallery replace its active item for this job. Any other connected input still contributes. Local files are copied to ComfyUI input/RVImports before submission. Queueing selected files from a gallery connected only to the builder also combines them into one job.
