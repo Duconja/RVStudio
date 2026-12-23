@@ -166,16 +166,19 @@ def _volume(image, target, reference):
     v = (y - float(target.center[1])) / d
     cos, sin = target.axis
     u, v = cos * u + sin * v, -sin * u + cos * v
-    field = cv2.GaussianBlur(m, (0, 0), max(1, d * 0.13))
-    field = np.clip(field * 2.2, 0, 1) * np.clip((1.45 - v) * 1.6, 0, 1)
-    field *= np.clip((2.55 - np.maximum(abs(u), abs(v))) * 3, 0, 1)
+    # Extend the displacement beyond the silhouette so expansion has room.
+    reach = max(1, round(0.33 * d))
+    field = cv2.dilate(m, np.ones((2 * reach + 1, 2 * reach + 1), np.uint8))
+    field = cv2.GaussianBlur(field, (0, 0), max(1, d * 0.16))
+    field = np.clip(field * 1.2, 0, 1) * np.clip((2.25 - v) * 0.85, 0, 1)
+    field *= np.clip((3.2 - np.maximum(abs(u), abs(v))) * 1.65, 0, 1)
     field *= 1 - cv2.GaussianBlur(target.protected, (0, 0), max(1, d * 0.085))
     dx = (
         np.clip(u, -1, 1)
         * np.clip((abs(u) - 0.65) * 2, 0, 1)
-        * np.clip(delta[0] * 0.48, -0.095, 0.095)
+        * np.clip(delta[0] * 1.1, -0.29, 0.34)
     )
-    dy = -np.clip((-v - 0.55) * 1.6, 0, 1) * np.clip(delta[1] * 0.48, -0.105, 0.105)
+    dy = -np.clip((-v - 0.55) * 1.6, 0, 1) * np.clip(delta[1] * 0.95, -0.22, 0.26)
     mx = x - d * field * (cos * dx - sin * dy)
     my = y - d * field * (sin * dx + cos * dy)
 
@@ -190,7 +193,8 @@ def _volume(image, target, reference):
 
 
 class HairTransfer:
-    def __init__(self, parser, source, face, options):
+    def __init__(self, parser, source, face, options, segmenter=None):
+        self.segmenter = segmenter
         self.parser = parser
         self.options = options
         self.reference = analyze(parser, source, face.kps) if face is not None else None
@@ -204,6 +208,11 @@ class HairTransfer:
             if self.reference is not None and kps is not None
             else None
         )
+
+        if self.target is not None and self.segmenter is not None:
+            from .hair_segmenter import extend
+
+            self.target = extend(self.segmenter, frame, self.target)
 
     def apply(self, output, mask):
         target = self.target
@@ -223,7 +232,7 @@ class HairTransfer:
             matte = cv2.GaussianBlur(
                 target.mask, (0, 0), max(1, target.distance * 0.018)
             )
-            coverage = matte * target.mask
+            coverage = matte if self.segmenter is not None else matte * target.mask
             image += (color - image) * coverage[..., None]
         if self.options.get("hair_volume"):
             warped, area = _volume(image, target, self.reference)

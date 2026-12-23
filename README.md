@@ -28,11 +28,13 @@ The video example connects Load Image and Save Image to FaceSwap. Both galleries
 [Open the hair transfer workflow](examples/RVStudio-Hair-Transfer.json) or connect **RV • Image FaceSwap Add-ons** to the optional `additional_settings` input of **RV • ReActor Image FaceSwap**. Connect a clear photo showing the full hairstyle to `reference_image`. If a ReActor face model is also connected, it supplies identity and the photo supplies hair. A face model alone has no hair data.
 
 - **Hair Color** shifts the existing hair towards the reference tone while preserving variations in lighting.
-- **Hair Volume** compares crown height and side width relative to eye spacing. It gently warps the existing outline. It cannot create a new hairstyle or lengthen hair.
+- **Hair Volume** compares crown height and side width relative to eye spacing. It warps the existing outline. It cannot create a new hairstyle or lengthen hair.
 
 Both switches default to off. The example enables both. Disconnecting the add-on or turning both off preserves the original pipeline. The video node is unchanged.
 
-Active hair adjustments use the existing BiSeNet parser, including when Basic face masking is selected. The first reference photo is analyzed once per batch. If the parser cannot isolate hair, the face swap still runs. Cropped hair, hats, groups, loose strands and extreme angles can reduce accuracy. Colour fades near the crop boundary for long hair. The output mask includes the adjusted hair region.
+Hair adjustments use BiSeNet for reference measurements and face protection. MediaPipe Hair Segmenter refines the target mask down to the shoulders. Reinstall requirements on Windows x64 (Python 3.11–3.14). On other supported platforms install `ai-edge-litert==2.5.0` in the ComfyUI environment. Restart ComfyUI. The first active hair adjustment downloads [Hair Segmenter](https://storage.googleapis.com/mediapipe-models/image_segmenter/hair_segmenter/float32/1/hair_segmenter.tflite) to `models/face_parsing/hair_segmenter.tflite`. If the runtime or model is unavailable, RV uses BiSeNet alone.
+
+The first reference photo is analyzed once per batch. Similar outlines may produce little change. If BiSeNet cannot isolate hair, the face swap still runs. Cropped hair, hats, groups, loose strands and extreme angles can reduce accuracy. Strong volume changes can distort nearby background details. The output mask includes the adjusted hair region.
 
 ## Phone Camera FX
 

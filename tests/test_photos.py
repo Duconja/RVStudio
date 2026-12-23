@@ -282,6 +282,27 @@ class PhotoTests(unittest.TestCase):
             transfer.apply(before, mask)
             self.assertEqual(net.run.call_count, 3)
 
+    def test_hair_extension(self):
+        module = importlib.import_module(self.rv.__name__ + ".nodes.hair_segmenter")
+        frame = np.zeros((512, 512, 3), np.uint8)
+        seed = np.zeros((240, 270), np.float32)
+        seed[:60, :100] = 1
+        head = NS(
+            distance=51.2, roi=np.s_[60:300, 120:390], mask=seed,
+            protected=np.ones_like(seed), center=np.array([136., 87.]),
+        )
+        prob = np.zeros((512, 512), np.float32)
+        model = Mock()
+        model.predict.return_value = prob
+        module.extend(model, frame, head)
+        self.assertIs(head.mask, seed)
+        prob[60:420, 120:220] = 1
+        prob[80:160, 440:470] = 1
+        module.extend(model, frame, head)
+        self.assertEqual(head.mask[400, 160], 1)
+        self.assertEqual(head.mask[100, 450], 0)
+        self.assertEqual(head.protected[147, 256], 1)
+
     def test_workflow(self):
         flow = json.loads(
             (ROOT / "examples" / "RVStudio-Image-Face-Swap.json").read_text(
