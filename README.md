@@ -1,13 +1,14 @@
 # RV Studio v2 for ComfyUI
 
-Nine ComfyUI nodes for ReActor photo and video face swapping. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
+Ten ComfyUI nodes for camera effects, photo and video face swapping, and building ReActor face models. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
-[Download the node pack](https://github.com/Duconja/RVStudio/archive/refs/heads/main.zip) · [Identity Builder workflow](examples/RVStudio-Identity-Builder.json) · [Photo workflow](examples/RVStudio-Image-Face-Swap.json) · [Video workflow](examples/RVStudio-Video-Face-Swap.json) · [Video references workflow](examples/RVStudio-Video-References.json) · [Installation](#installation)
+[Download the node pack](https://github.com/Duconja/RVStudio/archive/refs/heads/main.zip) · [Camera Realism workflow](examples/RVStudio-Camera-Realism.json) · [Identity Builder workflow](examples/RVStudio-Identity-Builder.json) · [Photo workflow](examples/RVStudio-Image-Face-Swap.json) · [Video workflow](examples/RVStudio-Video-Face-Swap.json) · [Video references workflow](examples/RVStudio-Video-References.json) · [Installation](#installation)
 
 ## What's included
 
 | Node | What it does |
 | --- | --- |
+| **[Camera Realism](#camera-realism)** | Finish photos and image batches with 12 camera and film effects. Choose a look and adjust one strength slider. |
 | **[Identity Builder](docs/identity-builder.md)** | Create one standard ReActor face model from a clip or photos. Automatically compare blends and reference weights. |
 | **Load Image Gallery** | Pick full-resolution target photos, choose a face and queue local or server selections. |
 | **ReActor Image FaceSwap** | Transfer an identity to one face per photo and return the original, final RGB image and applied mask. |
@@ -19,6 +20,29 @@ Nine ComfyUI nodes for ReActor photo and video face swapping. Browse clips, prev
 | **Image Gallery** | Browse image thumbnails and open the selected image in a resizable panel. |
 
 The video example connects Load Image and Save Image to FaceSwap. Both galleries sit independently on the right. The video sockets use the pack's own `RV_VIDEO` type.
+
+## Camera Realism
+
+Connect `Load Image → RV • Camera Realism → Save Image` or insert the node after the final resize or face restoration. The [example workflow](examples/RVStudio-Camera-Realism.json) saves to `output/Camera/`.
+
+Start with **DSLR at 0.50**. Strength runs from 0 to 1 in steps of 0.05. At 1.00 the look is deliberately exaggerated. **Off** or **0** passes the original image through unchanged.
+
+| Effect | Look at 0.50 |
+| --- | --- |
+| DSLR | Fine sensor noise, crisp details and a gentle vignette |
+| Phone | Sharper edges, richer colour and lifted shadows |
+| Phone HDR | Stronger local tone mapping and detail contrast |
+| Digital Compact | Cooler colours, visible sensor noise and colour fringing near the edges |
+| Direct Flash | Brighter centre, cooler light and darker corners |
+| High ISO | Coarse colour noise in the shadows and softer details |
+| 35mm Film | Warm highlights, fine grain and a gentle glow around bright areas |
+| 16mm Film | Larger grain, softer detail and stronger edge falloff |
+| Instant Film | Faded blacks, warm colour and soft edges |
+| Cinema | Cool shadows, warm highlights and a restrained glow |
+| B&W Film | Monochrome at 0.50 and above, with silver grain and deeper contrast |
+| Grain Only | Luminance grain without colour grading, sharpening or lens effects |
+
+Camera Realism processes standard `IMAGE` tensors on CPU, one image at a time. It preserves dimensions and alpha. The grain pattern varies by batch position and repeats on reruns, so you can compare strengths. It requires no additional models or downloads. Use an image batch for frames. The node does not accept an `RV_VIDEO` socket.
 
 ## Documentation
 
@@ -56,6 +80,6 @@ Restart ComfyUI, refresh the browser with **Ctrl+F5**, and drag [RVStudio-Video-
 
 Run `python tests/smoke.py` from the RVStudio directory in your ComfyUI environment. The offline test uses synthetic video to check registration, workflow connections, frame selection, previews, audio, export, caching and Pixel Boost sample assembly.
 
-Run `python tests/test_batch_console.py` to check console progress. Run `python tests/test_photos.py` for still image contracts, orientation, target choice and workflow links. Run `python tests/test_detection.py` for detection and overlay checks. Run `python tests/test_batch.py` for static ONNX conversion, Pixel Boost reconstruction, ordering, fallback and memory retry checks. This requires ONNX and PyTorch. Expression and mask models were tested on CPU. Video integration tests used a simulated ReActor swap. Gallery tests used ComfyUI frontend 1.61.20 with a simulated backend. A full Windows installation, RTX 3060 CUDA processing and NVENC have not been verified in that test environment.
+Run `python tests/test_camera.py` for the camera profiles, strength range, bypass, batch behaviour and example workflow. Run `python tests/test_batch_console.py` to check console progress. Run `python tests/test_photos.py` for still image contracts, orientation, target choice and workflow links. Run `python tests/test_detection.py` for detection and overlay checks. Run `python tests/test_batch.py` for static ONNX conversion, Pixel Boost reconstruction, ordering, fallback and memory retry checks. This requires ONNX and PyTorch. Expression and mask models were tested on CPU. Video integration tests used a simulated ReActor swap. Gallery tests used ComfyUI frontend 1.61.20 with a simulated backend. A full Windows installation, RTX 3060 CUDA processing and NVENC have not been verified in that test environment.
 
 LivePortrait modules in `nodes/lp/` come from [KwaiVGI/LivePortrait](https://github.com/KwaiVGI/LivePortrait/tree/main/src/modules) under the [MIT license](nodes/lp/LICENSE). [LivePortrait weights](https://huggingface.co/KlingTeam/LivePortrait), [MediaPipe ONNX](https://huggingface.co/senty-au/face_landmarks_detector-ONNX) and [BiSeNet and XSeg](https://github.com/facefusion/facefusion-assets/releases/tag/models-3.1.0) have their own terms. Model weights are downloaded separately. Use footage and likenesses you have permission to use.
