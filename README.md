@@ -11,7 +11,7 @@ Twelve ComfyUI nodes for camera effects, photo and video face swapping, and buil
 | **[Studio FX](#studio-fx)** | Finish photos and image batches with 12 camera and film effects. Choose a look and adjust one strength slider. |
 | **[Phone Camera FX](#phone-camera-fx)** | Simulate ten phone, webcam and sharing effects with one strength slider. |
 | **[Identity Builder](docs/identity-builder.md)** | Create one standard ReActor face model from a clip or photos. Automatically compare blends and reference weights. |
-| **[Image FaceSwap Add-ons](#image-faceswap-add-ons)** | Match hair colour and adjust crown and side volume using a reference photo. |
+| **[Image FaceSwap Add-ons](#image-faceswap-add-ons)** | Match hair colour, volume and the outer face contour using a reference photo. |
 | **Load Image Gallery** | Pick full-resolution target photos, choose a face and queue local or server selections. |
 | **ReActor Image FaceSwap** | Transfer an identity to one face per photo and return the original, final RGB image and applied mask. |
 | **Extract Video References** | Save 1–100 evenly spaced video frames and send them directly to Image FaceSwap. |
@@ -25,12 +25,15 @@ The video example connects Load Image and Save Image to FaceSwap. Both galleries
 
 ## Image FaceSwap Add-ons
 
-[Open the hair transfer workflow](examples/RVStudio-Hair-Transfer.json) or connect **RV • Image FaceSwap Add-ons** to the optional `additional_settings` input of **RV • ReActor Image FaceSwap**. Connect a clear photo showing the full hairstyle to `reference_image`. If a ReActor face model is also connected, it supplies identity and the photo supplies hair. A face model alone has no hair data.
+[Open the hair transfer workflow](examples/RVStudio-Hair-Transfer.json) or connect **RV • Image FaceSwap Add-ons** to the optional `additional_settings` input of **RV • ReActor Image FaceSwap**. Connect a clear photo showing the full hairstyle to `reference_image`. If a ReActor face model is also connected, it supplies identity and the photo supplies hair and contour measurements. A face model alone has no visible hairline or head outline.
 
 - **Hair Color** shifts the existing hair towards the reference tone while preserving variations in lighting.
 - **Hair Volume** compares crown height and side width relative to eye spacing. It warps the existing outline. It cannot create a new hairstyle or lengthen hair.
+- **Head Morph (experimental)** adjusts the temples, cheek outline, jaw, chin and visible hairline before ReActor runs. It measures width, height and relative depth at 15 paired contour landmarks on the 478-point MediaPipe mesh. It projects them into the target pose and limits local deformation around fixed features. Hairline changes use up to five visible boundaries above the eyebrows. It keeps the eyes anchored, moves the lips together and adjusts the nose position to follow the lower face. Mouth opening reduces the correction. A second mesh pass checks the nose-to-mouth and lower-lip-to-chin distances before the swap. If the proportions drift too far, it retries at 55% strength and skips the morph if the check fails again. It skips unreliable poses and requires at least three matching hairline samples for forehead adjustment.
 
-Both switches default to off. The example enables both. Disconnecting the add-on or turning both off preserves the original pipeline. The video node is unchanged.
+All three switches default to off. The example enables only the two hair effects. Disconnecting the add-on or turning all three off preserves the original pipeline. The video node is unchanged.
+
+Head Morph uses the existing RV Studio mesh, BiSeNet and optional Hair Segmenter. It estimates relative depth from one view. It cannot reconstruct hidden bone geometry, replace a hairstyle or recover covered skin. Extreme perspective, hands, bangs, earrings and busy backgrounds can cause errors. The console reports the peak local displacement in pixels and the number of hairline controls. The output mask includes the deformed region.
 
 Hair adjustments use BiSeNet for reference measurements and face protection. MediaPipe Hair Segmenter refines the target mask down to the shoulders. Reinstall requirements on Windows x64 (Python 3.11–3.14). On other supported platforms install `ai-edge-litert==2.5.0` in the ComfyUI environment. Restart ComfyUI. The first active hair adjustment downloads [Hair Segmenter](https://storage.googleapis.com/mediapipe-models/image_segmenter/hair_segmenter/float32/1/hair_segmenter.tflite) to `models/face_parsing/hair_segmenter.tflite`. If the runtime or model is unavailable, RV uses BiSeNet alone.
 
@@ -121,3 +124,10 @@ Run `python tests/smoke.py` from the RVStudio directory in your ComfyUI environm
 Run `python tests/test_camera.py` for the camera profiles, strength range, bypass, batch behaviour and example workflow. Run `python tests/test_batch_console.py` to check console progress. Run `python tests/test_photos.py` for still image contracts, orientation, target choice and workflow links. Run `python tests/test_detection.py` for detection and overlay checks. Run `python tests/test_batch.py` for static ONNX conversion, Pixel Boost reconstruction, ordering, fallback and memory retry checks. This requires ONNX and PyTorch. Expression and mask models were tested on CPU. Video integration tests used a simulated ReActor swap. Gallery tests used ComfyUI frontend 1.61.20 with a simulated backend. A full Windows installation, RTX 3060 CUDA processing and NVENC have not been verified in that test environment.
 
 LivePortrait modules in `nodes/lp/` come from [KwaiVGI/LivePortrait](https://github.com/KwaiVGI/LivePortrait/tree/main/src/modules) under the [MIT license](nodes/lp/LICENSE). [LivePortrait weights](https://huggingface.co/KlingTeam/LivePortrait), [MediaPipe ONNX](https://huggingface.co/senty-au/face_landmarks_detector-ONNX) and [BiSeNet and XSeg](https://github.com/facefusion/facefusion-assets/releases/tag/models-3.1.0) have their own terms. Model weights are downloaded separately. Use footage and likenesses you have permission to use.
+
+
+### Responsible use and model terms
+
+Use images and likenesses only with permission. Clearly label edited images. Do not impersonate people, falsify evidence, or present a synthetic face swap as an authentic photograph. Check the terms for every model used in your workflow before creating or distributing results.
+
+This Head Morph implementation does not use or distribute MICA or FLAME. The [MICA license](https://github.com/Zielon/MICA/blob/master/LICENSE) separately prohibits fake, libelous, misleading or defamatory content except for its narrow peer-reviewed research exception. Personal or noncommercial use does not waive those restrictions. This notice does not grant rights to any third-party model.

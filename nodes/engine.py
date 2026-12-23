@@ -462,12 +462,15 @@ def prepare(
                         face = largest(faces)
                     else:
                         from .photos import choose_face
+
                         face = choose_face(faces, photo_target, img.shape)
                     data = refiner.resolve(img, face, find)
                     if not refiner.disabled:
                         cache.store(key, data)
             kps = refiner.unpack(img, data)
-            if hair is not None:
+            if hair is not None and (
+                hair_settings.get("hair_color") or hair_settings.get("hair_volume")
+            ):
                 hair.locate(img, kps)
             return kps
 
@@ -586,6 +589,18 @@ def prepare(
         if batch:
             process.group.index = process.group.grace = 0
 
+    process.morph = None
+    if hair_settings and hair_settings.get("head_morph"):
+        from .head import HeadMorph
+        from .photos import choose_face
+
+        morph = HeadMorph(make_mesh(), points, bgr, reference_face, hair)
+
+        def apply_morph(frame):
+            face = choose_face(find(frame, True), photo_target, frame.shape)
+            return morph.apply(frame, face.kps if face is not None else None)
+
+        process.morph = apply_morph
     process.hair = hair
     process.reset = reset
     process.stats = stats

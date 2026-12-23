@@ -230,7 +230,8 @@ class PhotoTests(unittest.TestCase):
     def test_addon_schema(self):
         node = self.rv.NODE_CLASS_MAPPINGS["RVPhotoAddons"]
         self.assertEqual(
-            list(node.INPUT_TYPES()["required"]), ["hair_color", "hair_volume"]
+            list(node.INPUT_TYPES()["required"]),
+            ["hair_color", "hair_volume", "head_morph"],
         )
         self.assertEqual(
             node.RETURN_TYPES[0],
@@ -245,6 +246,97 @@ class PhotoTests(unittest.TestCase):
                 face_model=object(),
                 additional_settings=node().settings(True, False)[0],
             )
+
+    def test_head_morph(self):
+        head = importlib.import_module(self.rv.__name__ + ".nodes.head")
+        node = self.rv.NODE_CLASS_MAPPINGS["RVPhotoAddons"]()
+        self.assertFalse(node.settings(False, False)[0]["head_morph"])
+        with self.assertRaisesRegex(ValueError, "reference_image"):
+            self.rv.PhotoSwap().swap(
+                torch.zeros((1, 20, 20, 3)),
+                face_model=object(),
+                additional_settings=node.settings(False, False, True)[0],
+            )
+        x = np.zeros((478, 3), np.float32)
+        x[[33, 133, 159, 145], 0] = -40
+        x[[263, 362, 386, 374], 0] = 40
+        x[2, 1] = 46
+        x[152, 1] = 135
+        x[17, 1] = 83
+        for i, (l, r) in enumerate(head.PAIRS):
+            x[l, :2] = [-85 + i, 10 * i - 30]
+            x[r, :2] = [85 - i, 10 * i - 30]
+        x += [200, 180, 0]
+        original = head.measure(x)
+        import cv2
+
+        rotation = cv2.Rodrigues(np.float32([0.25, -0.49, 0.15]))[0]
+        same = head.measure(x @ rotation.T * 1.5 + 40)
+        np.testing.assert_allclose(head.controls(original, same)[1], 0, atol=1e-4)
+        frame = np.random.default_rng(27).integers(
+            0, 256, (400, 400, 3), dtype=np.uint8
+        )
+        self.assertIsNone(head.warp(frame, original, same)[1])
+        # Different jaw angles can have the same chin height and widths.
+        reference = x.copy()
+        reference[head.PAIRS[10], 1] += 10
+        delta = head.controls(original, head.measure(reference))[1]
+        self.assertGreater(delta[20, 1], 6)
+        self.assertGreater(delta[21, 1], 6)
+        np.testing.assert_allclose(delta[30], 0, atol=1e-4)
+        reference[14, 1] += 32
+        self.assertAlmostEqual(
+            head.controls(original, head.measure(reference))[1][20, 1], 0
+        )
+        x[head.PAIRS[:, 0], 0] += 9
+        x[head.PAIRS[:, 1], 0] -= 9
+        result, (roi, area) = head.warp(frame, original, head.measure(x))
+        self.assertFalse(np.array_equal(frame, result))
+        np.testing.assert_array_equal(frame[185:226, 195:205], result[185:226, 195:205])
+        np.testing.assert_array_equal(frame[roi][area == 0], result[roi][area == 0])
+        self.assertIsNone(head.measure(np.zeros_like(x)))
+
+    def test_lower_face_balance(self):
+        head = importlib.import_module(self.rv.__name__ + ".nodes.head")
+        x = np.zeros((478, 3), np.float32)
+        x[[33, 133, 159, 145], 0] = -50
+        x[[263, 362, 386, 374], 0] = 50
+        x[[1, 2, 0, 13, 14, 17, 152], 1] = [65, 75, 94, 105, 105, 123, 173]
+        x[61, :2] = [-35, 100]
+        x[291, :2] = [35, 100]
+        x[234, 0], x[454, 0] = -105, 105
+        x += [180, 180, 0]
+        source = head.measure(x)
+        ref = x.copy()
+        ref[[1, 2], 1] += 7
+        ref[[0, 13, 14, 17, 61, 291, 152], 1] += 15
+        target = head.measure(ref)
+        nose, lips = head.shifts(source, target)
+        self.assertTrue(0 < nose < lips)
+        self.assertAlmostEqual(lips, 0.15, places=5)
+        y = np.float32([180, 180 + 94 + 15, 180 + 105 + 15, 180 + 123 + 15])
+        moves = head.interior(source, (0, 0), 1, np.zeros_like(y) + 180, y, nose, lips)
+        np.testing.assert_allclose(moves, [0, 0.15, 0.15, 0.15], atol=1e-5)
+        ref[14, 1] += 40
+        self.assertEqual(head.shifts(source, head.measure(ref)), (0, 0))
+        # An excessive gap should retry from the original and then bypass.
+        obj = head.HeadMorph.__new__(head.HeadMorph)
+        obj.mesh = obj.points = None
+        obj.reference = target
+        bad = x.copy()
+        bad[152, 1] += 30
+        frame = np.zeros((6, 6, 3), np.uint8)
+        with (
+            patch.object(
+                head, "fit", side_effect=[source, head.measure(bad), head.measure(bad)]
+            ),
+            patch.object(head, "warp", return_value=(frame.copy(), object())) as call,
+        ):
+            output, region = obj.apply(frame, object())
+            self.assertIs(output, frame)
+            self.assertIsNone(region)
+            self.assertEqual(call.call_count, 2)
+            self.assertIs(call.call_args.args[0], frame)
 
     def test_hair_transfer(self):
         hair = self.rv.nodes.hair
@@ -282,14 +374,39 @@ class PhotoTests(unittest.TestCase):
             transfer.apply(before, mask)
             self.assertEqual(net.run.call_count, 3)
 
+    def test_volume_thin_hair_near_ear(self):
+        hair = self.rv.nodes.hair
+        y, x = np.indices((300, 400))
+        protected = ((x >= 100) & (x <= 300) & (y >= 90) & (y <= 215)).astype(
+            np.float32
+        )
+        mask = ((x > 300) & (x < 315) & (y > 75) & (y < 195)).astype(np.float32)
+        target = NS(
+            distance=90.0,
+            mask=mask,
+            protected=protected,
+            extent=np.float32([1.25, 1.6]),
+            center=np.float32([200, 135]),
+            axis=(1.0, 0.0),
+        )
+        reference = NS(extent=np.float32([1.9, 1.6]))
+        ramp = np.dstack((x, y, protected)).astype(np.float32)
+        warped, area = hair._volume(ramp, target, reference)
+        self.assertGreater(area.max(), 0)
+        self.assertTrue((np.diff(warped[:, :, 0], axis=1) > 0).all())
+        self.assertTrue((warped[:, :, 2][area > 0] == 0).all())
+
     def test_hair_extension(self):
         module = importlib.import_module(self.rv.__name__ + ".nodes.hair_segmenter")
         frame = np.zeros((512, 512, 3), np.uint8)
         seed = np.zeros((240, 270), np.float32)
         seed[:60, :100] = 1
         head = NS(
-            distance=51.2, roi=np.s_[60:300, 120:390], mask=seed,
-            protected=np.ones_like(seed), center=np.array([136., 87.]),
+            distance=51.2,
+            roi=np.s_[60:300, 120:390],
+            mask=seed,
+            protected=np.ones_like(seed),
+            center=np.array([136.0, 87.0]),
         )
         prob = np.zeros((512, 512), np.float32)
         model = Mock()

@@ -295,7 +295,7 @@
       ],
       "size": [
         410,
-        110
+        142
       ],
       "flags": {},
       "order": 2,
@@ -316,7 +316,8 @@
       },
       "widgets_values": [
         true,
-        true
+        true,
+        false
       ],
       "color": "#23443e",
       "bgcolor": "#222831"

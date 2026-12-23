@@ -153,7 +153,7 @@ class PhotoSwap:
     FUNCTION = "swap"
     RETURN_TYPES = ("IMAGE", "IMAGE", "MASK")
     RETURN_NAMES = ("original_photo", "final_image", "swap_mask")
-    DESCRIPTION = "Swap one face per photo using a reference image or a ReActor face model. White in swap_mask means the swap or hair adjustment is applied."
+    DESCRIPTION = "Swap one face per photo using a reference image or a ReActor face model. White in swap_mask means the swap or shape/hair adjustment is applied."
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -184,7 +184,7 @@ class PhotoSwap:
                 "additional_settings": (
                     "RV_PHOTO_SETTINGS",
                     {
-                        "tooltip": "Optional Image FaceSwap Add-ons. Hair uses reference_image even when a face model is connected."
+                        "tooltip": "Optional Image FaceSwap Add-ons. Hair and Head Morph use reference_image even when a face model is connected."
                     },
                 ),
                 "options": (
@@ -223,12 +223,15 @@ class PhotoSwap:
         hair = (
             additional_settings
             if additional_settings
-            and any(additional_settings.get(k) for k in ("hair_color", "hair_volume"))
+            and any(
+                additional_settings.get(k)
+                for k in ("hair_color", "hair_volume", "head_morph")
+            )
             else None
         )
         if hair and reference_image is None:
             raise ValueError(
-                "Hair Color and Hair Volume need reference_image. A ReActor face model does not contain hair."
+                "Hair and Head Morph need reference_image. A ReActor face model has no hair or contour image."
             )
         cfg = settings(options)
         target = cfg.get("photo_target", "Largest")
@@ -265,6 +268,9 @@ class PhotoSwap:
                             np.uint8
                         )[:, :, ::-1]
                     )
+                    deformation = None
+                    if hair and hair.get("head_morph"):
+                        frame, deformation = process.morph(frame)
                     if hasattr(process, "group"):
                         group = process.group
                         row = group.infer(group.prepare([frame]))[0]
@@ -278,8 +284,17 @@ class PhotoSwap:
                         dst = output[i].numpy()[roi][..., :3]
                         active = alpha > 0
                         dst[active] = result[roi][active, ::-1].astype(np.float32) / 255
-                        if hair:
+                        if deformation is not None:
+                            bounds, influence = deformation
+                            changed = (influence > 0) & (masks[i].numpy()[bounds] == 0)
+                            output[i].numpy()[bounds][..., :3][changed] = (
+                                frame[bounds][changed, ::-1].astype(np.float32) / 255
+                            )
+                        if hair and (hair.get("hair_color") or hair.get("hair_volume")):
                             process.hair.apply(output[i].numpy(), masks[i].numpy())
+                        if deformation is not None:
+                            combined = masks[i].numpy()[bounds]
+                            np.maximum(combined, influence, out=combined)
                     else:
                         print(
                             f"[RV] Photo {i + 1}: no usable target face. Returning original and empty mask."

@@ -11,7 +11,7 @@ class PhotoAddons:
     RETURN_TYPES = ("RV_PHOTO_SETTINGS",)
     RETURN_NAMES = ("additional_settings",)
     FUNCTION = "settings"
-    DESCRIPTION = "Use reference_image on Image FaceSwap for hair. A FACE_MODEL alone contains no hair."
+    DESCRIPTION = "Use reference_image for hair and outer head shape. A FACE_MODEL alone has no image geometry."
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -31,11 +31,24 @@ class PhotoAddons:
                         "tooltip": "Gently adjust crown height and side volume towards the reference. Keeps the existing haircut.",
                     },
                 ),
+                "head_morph": (
+                    "BOOLEAN",
+                    {
+                        "default": False,
+                        "tooltip": "Match visible jaw, chin, temples and hairline using a 3D face mesh. Requires reference_image. Extreme angles may be skipped.",
+                    },
+                ),
             }
         }
 
-    def settings(self, hair_color, hair_volume):
-        return ({"hair_color": hair_color, "hair_volume": hair_volume},)
+    def settings(self, hair_color, hair_volume, head_morph=False):
+        return (
+            {
+                "hair_color": hair_color,
+                "hair_volume": hair_volume,
+                "head_morph": head_morph,
+            },
+        )
 
 
 @dataclass
@@ -140,7 +153,9 @@ def analyze(parser, frame, kps):
         ]
     )
     mask = project(hair * np.clip(taper, 0, 1))
-    protected = project((labels != 0) & ~hair)
+    # A clipped hair sample is still hair. Protect only actual non-hair classes
+    # so an expanded MediaPipe matte does not inherit the rectangular crop.
+    protected = project((labels != 0) & (labels != (17 if parser.standard else 13)))
     return Hair(
         roi,
         mask,
@@ -166,21 +181,39 @@ def _volume(image, target, reference):
     v = (y - float(target.center[1])) / d
     cos, sin = target.axis
     u, v = cos * u + sin * v, -sin * u + cos * v
-    # Extend the displacement beyond the silhouette so expansion has room.
-    reach = max(1, round(0.33 * d))
-    field = cv2.dilate(m, np.ones((2 * reach + 1, 2 * reach + 1), np.uint8))
-    field = cv2.GaussianBlur(field, (0, 0), max(1, d * 0.16))
-    field = np.clip(field * 1.2, 0, 1) * np.clip((2.25 - v) * 0.85, 0, 1)
-    field *= np.clip((3.2 - np.maximum(abs(u), abs(v))) * 1.65, 0, 1)
-    field *= 1 - cv2.GaussianBlur(target.protected, (0, 0), max(1, d * 0.085))
-    dx = (
-        np.clip(u, -1, 1)
-        * np.clip((abs(u) - 0.65) * 2, 0, 1)
-        * np.clip(delta[0] * 1.1, -0.29, 0.34)
+
+    # Fade to zero at skin and ears. A destination near those edges may
+    # only sample a fraction of the intervening hair, never the other side.
+    def smooth(t):
+        t = np.clip(t, 0, 1)
+        return t * t * (3 - 2 * t)
+
+    free = (target.protected < 0.18).astype(np.uint8)
+    distance = cv2.distanceTransform(free, cv2.DIST_L2, 5)
+    reach = max(1, round(0.25 * d))
+    field = cv2.dilate(
+        m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * reach + 1,) * 2)
     )
-    dy = -np.clip((-v - 0.55) * 1.6, 0, 1) * np.clip(delta[1] * 0.95, -0.22, 0.26)
-    mx = x - d * field * (cos * dx - sin * dy)
-    my = y - d * field * (sin * dx + cos * dy)
+    field = cv2.GaussianBlur(field, (0, 0), max(1.0, 0.24 * d))
+    field *= smooth((2.5 - v) / 1.3) * smooth((3.25 - np.maximum(abs(u), abs(v))) / 0.8)
+    dx = (
+        np.tanh(u * 1.35)
+        * smooth((abs(u) - 0.32) / 1.35)
+        * np.clip(delta[0], -0.21, 0.245)
+    )
+    dy = -smooth((-v - 0.55) / 1.15) * np.clip(delta[1], -0.16, 0.18)
+    move = np.stack([cos * dx - sin * dy, sin * dx + cos * dy], axis=-1) * d
+    move *= (field * smooth(distance / (0.74 * d)))[:, :, None]
+    move = cv2.GaussianBlur(move, (0, 0), max(1.0, 0.115 * d))
+    radius = np.maximum(distance - 1.0, 0.0) * 0.55
+    move *= np.minimum(1.0, radius / np.maximum(np.linalg.norm(move, axis=2), 1e-5))[
+        :, :, None
+    ]
+    my_grad, mx_grad = np.gradient(move, axis=(0, 1))
+    slope = np.sqrt((my_grad**2 + mx_grad**2).sum(axis=2)).max()
+    move *= min(1.0, 0.62 / max(1e-6, float(slope)))
+    mx = x - move[:, :, 0]
+    my = y - move[:, :, 1]
 
     def warp(a):
         return cv2.remap(a, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
