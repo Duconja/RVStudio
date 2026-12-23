@@ -213,6 +213,13 @@ def _finish(rgb, look, strength, index):
 
 
 class CameraRealism:
+    """Studio FX. The original ComfyUI registration key stays stable for saved graphs."""
+
+    profiles = LOOKS
+    default_effect = "DSLR"
+    finish = staticmethod(_finish)
+    effect_tip = "Pick a camera or film look. Grain Only adds texture without changing the colour grade. Off bypasses processing."
+
     CATEGORY = "RV Studio"
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("image",)
@@ -232,10 +239,10 @@ class CameraRealism:
                     },
                 ),
                 "effect": (
-                    ["Off", *LOOKS],
+                    ["Off", *cls.profiles],
                     {
-                        "default": "DSLR",
-                        "tooltip": "Pick a camera or film look. Grain Only adds texture without changing the colour grade. Off bypasses processing.",
+                        "default": cls.default_effect,
+                        "tooltip": cls.effect_tip,
                     },
                 ),
                 "strength": (
@@ -258,7 +265,7 @@ class CameraRealism:
 
         if effect == "Off" or strength == 0:
             return (image,)
-        if not 0 <= strength <= 1 or effect not in LOOKS:
+        if not 0 <= strength <= 1 or effect not in self.profiles:
             raise ValueError("Choose a camera effect and a strength from 0 to 1.")
         if (
             image.ndim != 4
@@ -266,7 +273,7 @@ class CameraRealism:
             or not image.is_floating_point()
         ):
             raise ValueError(
-                "Camera Realism expects a floating-point RGB or RGBA IMAGE batch."
+                "RV Studio expects a floating-point RGB or RGBA IMAGE batch."
             )
 
         if len(image) > 1:
@@ -292,7 +299,7 @@ class CameraRealism:
                     copy=True,
                     memory_format=torch.contiguous_format,
                 )
-            _finish(rgb.numpy(), LOOKS[effect], float(strength), i)
+            self.finish(rgb.numpy(), self.profiles[effect], float(strength), i)
             if rgb is not target:
                 target.copy_(rgb)
         if image.shape[-1] == 4:

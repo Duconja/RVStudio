@@ -12,6 +12,7 @@ from .nodes.photos import PhotoLoad, PhotoSwap
 from .nodes.references import ExtractReferences
 from .nodes.identity import IdentityBuilder
 from .nodes.camera import CameraRealism
+from .nodes.phone import PhoneCameraFX
 from .nodes.batch_console import report as batch_report
 from .nodes.pipeline import render,get_frame
 from .nodes.library import roots
@@ -19,7 +20,7 @@ from server import PromptServer
 
 WEB_DIRECTORY = "./web"
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
-print("[RV Studio 2.2.0] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
+print("[RV Studio 2.3.0] Web UI /extensions/RVStudio/studio.js - Standalone /rvstudio/gallery")
 
 
 class Load:
@@ -210,9 +211,9 @@ class ImageViewer(Viewer):
     """Browser-only image gallery, independent of execution."""
 
 
-NODE_CLASS_MAPPINGS = {"RVCameraRealism":CameraRealism, "RVIdentityBuilder":IdentityBuilder, "RVExtractReferences":ExtractReferences, "RVPhotoLoad":PhotoLoad, "RVPhotoSwap":PhotoSwap,
+NODE_CLASS_MAPPINGS = {"RVCameraRealism":CameraRealism, "RVPhoneCameraFX":PhoneCameraFX, "RVIdentityBuilder":IdentityBuilder, "RVExtractReferences":ExtractReferences, "RVPhotoLoad":PhotoLoad, "RVPhotoSwap":PhotoSwap,
                        "RVLoad":Load, "RVSwap":Swap, "RVSave":Save, "RVViewer":Viewer, "RVImageViewer":ImageViewer}
-NODE_DISPLAY_NAME_MAPPINGS = {"RVCameraRealism":"RV • Camera Realism", "RVIdentityBuilder":"RV • Identity Builder", "RVExtractReferences":"RV • Extract Video References", "RVPhotoLoad":"RV • Load Image Gallery", "RVPhotoSwap":"RV • ReActor Image FaceSwap",
+NODE_DISPLAY_NAME_MAPPINGS = {"RVCameraRealism":"RV • Studio FX", "RVPhoneCameraFX":"RV • Phone Camera FX", "RVIdentityBuilder":"RV • Identity Builder", "RVExtractReferences":"RV • Extract Video References", "RVPhotoLoad":"RV • Load Image Gallery", "RVPhotoSwap":"RV • ReActor Image FaceSwap",
                               "RVLoad":"RV • Load Video", "RVSwap":"RV • ReActor FaceSwap",
                               "RVSave":"RV • Preview & Save", "RVViewer":"RV • Video Gallery",
                               "RVImageViewer":"RV • Image Gallery"}

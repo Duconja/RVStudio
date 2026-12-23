@@ -164,7 +164,9 @@ def main(tmp):
     from PIL import Image
     from rv_test.nodes import gallery
 
-    assert len(package.NODE_CLASS_MAPPINGS) == 10
+    assert len(package.NODE_CLASS_MAPPINGS) == 11
+    assert package.NODE_DISPLAY_NAME_MAPPINGS["RVCameraRealism"] == "RV • Studio FX"
+    assert package.NODE_CLASS_MAPPINGS["RVPhoneCameraFX"] is package.PhoneCameraFX
     assert package.NODE_CLASS_MAPPINGS["RVCameraRealism"] is package.CameraRealism
     assert package.Swap.RETURN_NAMES == (
         "first_frame",

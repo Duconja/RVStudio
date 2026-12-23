@@ -1,14 +1,15 @@
 # RV Studio v2 for ComfyUI
 
-Ten ComfyUI nodes for camera effects, photo and video face swapping, and building ReActor face models. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
+Eleven ComfyUI nodes for camera effects, photo and video face swapping, and building ReActor face models. Browse clips, preview expressions with LivePortrait, inspect occlusion masks, and batch export H.264 or H.265 video.
 
-[Download the node pack](https://github.com/Duconja/RVStudio/archive/refs/heads/main.zip) · [Camera Realism workflow](examples/RVStudio-Camera-Realism.json) · [Identity Builder workflow](examples/RVStudio-Identity-Builder.json) · [Photo workflow](examples/RVStudio-Image-Face-Swap.json) · [Video workflow](examples/RVStudio-Video-Face-Swap.json) · [Video references workflow](examples/RVStudio-Video-References.json) · [Installation](#installation)
+[Download the node pack](https://github.com/Duconja/RVStudio/archive/refs/heads/main.zip) · [Studio FX workflow](examples/RVStudio-Camera-Realism.json) · [Phone Camera FX workflow](examples/RVStudio-Phone-Camera-FX.json) · [Identity Builder workflow](examples/RVStudio-Identity-Builder.json) · [Photo workflow](examples/RVStudio-Image-Face-Swap.json) · [Video workflow](examples/RVStudio-Video-Face-Swap.json) · [Video references workflow](examples/RVStudio-Video-References.json) · [Installation](#installation)
 
 ## What's included
 
 | Node | What it does |
 | --- | --- |
-| **[Camera Realism](#camera-realism)** | Finish photos and image batches with 12 camera and film effects. Choose a look and adjust one strength slider. |
+| **[Studio FX](#studio-fx)** | Finish photos and image batches with 12 camera and film effects. Choose a look and adjust one strength slider. |
+| **[Phone Camera FX](#phone-camera-fx)** | Simulate ten phone, webcam and sharing effects with one strength slider. |
 | **[Identity Builder](docs/identity-builder.md)** | Create one standard ReActor face model from a clip or photos. Automatically compare blends and reference weights. |
 | **Load Image Gallery** | Pick full-resolution target photos, choose a face and queue local or server selections. |
 | **ReActor Image FaceSwap** | Transfer an identity to one face per photo and return the original, final RGB image and applied mask. |
@@ -21,9 +22,32 @@ Ten ComfyUI nodes for camera effects, photo and video face swapping, and buildin
 
 The video example connects Load Image and Save Image to FaceSwap. Both galleries sit independently on the right. The video sockets use the pack's own `RV_VIDEO` type.
 
-## Camera Realism
+## Phone Camera FX
 
-Connect `Load Image → RV • Camera Realism → Save Image` or insert the node after the final resize or face restoration. The [example workflow](examples/RVStudio-Camera-Realism.json) saves to `output/Camera/`.
+[Open the sample workflow](examples/RVStudio-Phone-Camera-FX.json) and choose a photo. Or insert `RV • Phone Camera FX` after your last resize or face restoration and connect the result to Save Image. The example writes to `output/Phone/`.
+
+Start at **Casual Phone, 0.50**. Choose **Off** or strength **0** for an exact bypass. The slider moves in steps of **0.05** up to **1.00** for heavy degradation. These presets are artistic simulations. The names describe the look and do not imply calibration to specific phones or apps.
+
+| Effect | What changes |
+| --- | --- |
+| Casual Phone | Mild lens softness, sensor noise, denoising and digital sharpening |
+| Budget Android | Coarser detail, cooler colour and stronger edge sharpening |
+| Old iPhone | Warmer highlights, vignette and moderate detail loss |
+| Front Camera | Brighter exposure, softening in warm skin tones and slight lens distortion |
+| Low Light Phone | Reduced exposure, coloured shadow noise and hand movement |
+| Phone Flash | Bright central light and cooler, darker edges |
+| Social Media | Two JPEG passes with downsampling and edge sharpening |
+| Messenger | Smaller internal image and stronger compression artifacts |
+| Digital Zoom | Loss of fine texture with pronounced edge halos, keeping the same framing |
+| Cheap Webcam | Desaturated colour, soft resolution, lens distortion and block artifacts |
+
+The node resizes internally and encodes a real JPEG in memory. It returns an `IMAGE` at the original size, including the alpha channel when present. No intermediate files, extra models or downloads are needed. Sensor noise repeats for the same image at the same batch position. The two sharing profiles only simulate processing and compression. No images leave your computer.
+
+## Studio FX
+
+Previously named **Camera Realism**. The internal `RVCameraRealism` ID stays the same so existing graphs continue to load. A saved custom title may still show the old name.
+
+Connect `Load Image → RV • Studio FX → Save Image` or insert the node after the final resize or face restoration. The [example workflow](examples/RVStudio-Camera-Realism.json) saves to `output/Camera/`.
 
 Start with **DSLR at 0.50**. Strength runs from 0 to 1 in steps of 0.05. At 1.00 the look is deliberately exaggerated. **Off** or **0** passes the original image through unchanged.
 
@@ -42,7 +66,7 @@ Start with **DSLR at 0.50**. Strength runs from 0 to 1 in steps of 0.05. At 1.00
 | B&W Film | Monochrome at 0.50 and above, with silver grain and deeper contrast |
 | Grain Only | Luminance grain without colour grading, sharpening or lens effects |
 
-Camera Realism processes standard `IMAGE` tensors on CPU, one image at a time. It preserves dimensions and alpha. The grain pattern varies by batch position and repeats on reruns, so you can compare strengths. It requires no additional models or downloads. Use an image batch for frames. The node does not accept an `RV_VIDEO` socket.
+Studio FX processes standard `IMAGE` tensors on CPU, one image at a time. It preserves dimensions and alpha. The grain pattern varies by batch position and repeats on reruns, so you can compare strengths. It requires no additional models or downloads. Use an image batch for frames. The node does not accept an `RV_VIDEO` socket.
 
 ## Documentation
 
