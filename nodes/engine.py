@@ -332,11 +332,19 @@ def prepare(
     hair = None
     if hair_settings:
         from .hair import HairTransfer
+        from .hair_matte import PortraitMatte
 
         from .hair_segmenter import load as load_hair
 
         parser = masks if masks.net else Masks(root, False, opt)
-        hair = HairTransfer(parser, bgr, reference_face, hair_settings, load_hair(root))
+        hair = HairTransfer(
+            parser,
+            bgr,
+            reference_face,
+            hair_settings,
+            load_hair(root),
+            PortraitMatte(root),
+        )
     history = History(opt["history"]) if opt["temporal"] and opt["history"] else None
     print("[RV] Mask protection", opt)
     method = None

@@ -374,6 +374,17 @@ class PhotoTests(unittest.TestCase):
             transfer.apply(before, mask)
             self.assertEqual(net.run.call_count, 3)
 
+    def test_volume_limits(self):
+        change = self.rv.nodes.hair._volume_delta
+        for minimum, maximum in [(-0.21, 0.18), (-0.16, 0.14)]:
+            self.assertEqual(change(-1, minimum, maximum), minimum)
+            self.assertEqual(change(-0.1, minimum, maximum), -0.1)
+            self.assertEqual(change(0.08, minimum, maximum), 0.08)
+            values = [change(x, minimum, maximum) for x in np.linspace(0, 1, 200)]
+            self.assertTrue((np.diff(values) >= 0).all())
+            self.assertAlmostEqual(values[-1], maximum)
+            self.assertGreater(values[-1] * 100, 10)
+
     def test_volume_thin_hair_near_ear(self):
         hair = self.rv.nodes.hair
         y, x = np.indices((300, 400))
@@ -395,6 +406,57 @@ class PhotoTests(unittest.TestCase):
         self.assertGreater(area.max(), 0)
         self.assertTrue((np.diff(warped[:, :, 0], axis=1) > 0).all())
         self.assertTrue((warped[:, :, 2][area > 0] == 0).all())
+
+    def test_open_hair_gaps(self):
+        mod = importlib.import_module(self.rv.__name__ + ".nodes.hair_matte")
+        hair = self.rv.nodes.hair
+        image = np.full((64, 64, 3), 0.28, np.float32)
+        image[20:45, 30:33] = [0.75, 0.85, 1.0]
+        initial = image.copy()
+        mask = np.ones((64, 64), np.float32)
+        model = Mock()
+        model.get_inputs.return_value = [NS(name="input")]
+
+        def predict(_, inputs):
+            x = inputs["input"]
+            self.assertEqual(x.shape[1], 3)
+            # Coarse model misses the three-pixel opening, fine pass sees it.
+            alpha = np.ones((1, 1, 64, 64), np.float32)
+            if x.shape[2] > 512:
+                alpha[:, :, 20:45, 30:33] = 0
+            return [alpha]
+
+        model.run.side_effect = predict
+        refined = mod.apply_matte(model, image, mask)
+        self.assertEqual(model.run.call_count, 2)
+        self.assertEqual(refined[32, 31], 0)
+        self.assertGreater(refined[32, 20], 0.95)
+        obj = hair.HairTransfer.__new__(hair.HairTransfer)
+        obj.target = hair.Hair(
+            np.s_[:, :], mask, np.zeros_like(mask), np.zeros(3), None, None, 100, None
+        )
+        obj.reference = NS(tone=np.float32([45, 0, 0]))
+        obj.options = {"hair_color": True}
+        obj.segmenter = True
+        obj.matte = Mock()
+        obj.matte.refine.return_value = refined
+        coverage = np.zeros_like(mask)
+        obj.apply(image, coverage)
+        np.testing.assert_array_equal(image[20:45, 30:33], initial[20:45, 30:33])
+        self.assertEqual(coverage[32, 31], 0)
+        self.assertGreater(image[32, 20, 0], initial[32, 20, 0])
+        self.assertIs(obj.target.mask, mask)
+
+    def test_matte_offline(self):
+        mod = importlib.import_module(self.rv.__name__ + ".nodes.hair_matte")
+        adapter = mod.PortraitMatte(Path("."))
+        mask = np.ones((16, 16), np.float32)
+        with patch.object(
+            mod, "ensure", side_effect=FileNotFoundError("offline")
+        ) as ensure:
+            for _ in range(2):
+                self.assertIs(adapter.refine(None, mask), mask)
+            ensure.assert_called_once()
 
     def test_hair_extension(self):
         module = importlib.import_module(self.rv.__name__ + ".nodes.hair_segmenter")

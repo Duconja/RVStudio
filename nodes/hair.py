@@ -1,6 +1,6 @@
 """Optional, reference-guided hair adjustments for still photos."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -168,6 +168,15 @@ def analyze(parser, frame, kps):
     )
 
 
+def _volume_delta(value, minimum, maximum):
+    # Keep ordinary changes linear. Ease larger expansions toward the cap
+    # in units of eye separation, independent of image resolution.
+    knee = maximum * 2 / 3
+    if value <= knee:
+        return max(value, minimum)
+    return knee + (maximum - knee) * np.tanh((value - knee) / (maximum - knee))
+
+
 def _volume(image, target, reference):
     delta = reference.extent - target.extent
     delta = np.where(np.isfinite(delta) & (abs(delta) > 0.045), delta, 0)
@@ -199,9 +208,9 @@ def _volume(image, target, reference):
     dx = (
         np.tanh(u * 1.35)
         * smooth((abs(u) - 0.32) / 1.35)
-        * np.clip(delta[0], -0.21, 0.245)
+        * _volume_delta(delta[0], -0.21, 0.18)
     )
-    dy = -smooth((-v - 0.55) / 1.15) * np.clip(delta[1], -0.16, 0.18)
+    dy = -smooth((-v - 0.55) / 1.15) * _volume_delta(delta[1], -0.16, 0.14)
     move = np.stack([cos * dx - sin * dy, sin * dx + cos * dy], axis=-1) * d
     move *= (field * smooth(distance / (0.74 * d)))[:, :, None]
     move = cv2.GaussianBlur(move, (0, 0), max(1.0, 0.115 * d))
@@ -218,15 +227,18 @@ def _volume(image, target, reference):
     def warp(a):
         return cv2.remap(a, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
-    affected = (
-        np.maximum(m, warp(m)) * (1 - target.protected) * (1 - warp(target.protected))
-    )
+    # Resample fine strands and their immediate surroundings together.
+    # A soft portrait alpha used again as a blend would leave ghost curls.
+    # The displacement already fades continuously outside the hair.
+    # Cutting it off a second time at the alpha edge can sever a strand.
+    affected = (1 - target.protected) * (1 - warp(target.protected))
     affected *= np.clip(np.hypot(mx - x, my - y), 0, 1)
     return warp(image), affected
 
 
 class HairTransfer:
-    def __init__(self, parser, source, face, options, segmenter=None):
+    def __init__(self, parser, source, face, options, segmenter=None, matte=None):
+        self.matte = matte
         self.segmenter = segmenter
         self.parser = parser
         self.options = options
@@ -254,6 +266,10 @@ class HairTransfer:
         dst = output[target.roi]
         alpha = mask[target.roi]
         original = dst[..., :3].copy()
+        # Refine only the final target. Head geometry and the reference
+        # measurements must keep their original semantic masks.
+        if self.matte is not None:
+            target = replace(target, mask=self.matte.refine(original, target.mask))
         image = original.copy()
         coverage = np.zeros_like(alpha)
         if self.options.get("hair_color"):
@@ -265,7 +281,11 @@ class HairTransfer:
             matte = cv2.GaussianBlur(
                 target.mask, (0, 0), max(1, target.distance * 0.018)
             )
-            coverage = matte if self.segmenter is not None else matte * target.mask
+            coverage = (
+                np.minimum(matte, target.mask)
+                if self.segmenter is not None
+                else matte * target.mask
+            )
             image += (color - image) * coverage[..., None]
         if self.options.get("hair_volume"):
             warped, area = _volume(image, target, self.reference)

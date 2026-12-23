@@ -12,6 +12,7 @@ BIS = "2218b6183c26ca5c83303232d682a536c670c13ea9695f716c777d1f244eefe9"
 FF = "https://github.com/facefusion/facefusion-assets/releases/download/models-3.1.0/"
 HF = "https://huggingface.co/"
 MANIFEST = {
+    "face_parsing/modnet.onnx": ("07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9", HF+"Xenova/modnet/resolve/fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx"),
     "face_parsing/hair_segmenter.tflite": ("2628cf3ce5f695f604cbea2841e00befcaa3624bf80caf3664bef2656d59bf84", "https://storage.googleapis.com/mediapipe-models/image_segmenter/hair_segmenter/float32/1/hair_segmenter.tflite"),
     "face_parsing/bisenet_resnet_18.onnx": (BIS, FF+"bisenet_resnet_18.onnx"),
     "face_parsing/xseg_1.onnx": ("c4d1498b8a03b5fe2a3a5d2ef2a0402ab03bd51edaf5b2d8d5fb764702a97dd3", FF+"xseg_1.onnx"),
