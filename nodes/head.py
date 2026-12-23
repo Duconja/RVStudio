@@ -152,8 +152,28 @@ def profile(shape):
     return local[:, 1:]
 
 
-def controls(a, b):
+# Taper the cheek constraint toward the temples and jaw angle.
+CHEEK_WEIGHT = np.float32([0, 0, 0, 0.15, 0.62, 1, 1, 1, 1, 0.85, 0.55, 0.22, 0, 0, 0])
+
+
+def cheek_limit(a, b):
+    # Per side, in eye-spacing units. Expression in either photo can
+    # change the apparent contour even after pose normalization.
+    t = np.clip((max(a.gap, b.gap) - 0.025) / 0.18, 0, 1)
+    return 0.080 - 0.054 * t * t * (3 - 2 * t)
+
+
+def contour_change(a, b):
     change = np.clip(b.widths - a.widths, -0.16, 0.16)
+    limit = cheek_limit(a, b)
+    # Soft knee leaves small edits and all narrowing unchanged.
+    excess = np.maximum(change - 0.5 * limit, 0)
+    softened = 0.5 * limit * np.tanh(excess / (0.5 * limit))
+    return change - CHEEK_WEIGHT * (excess - softened)
+
+
+def controls(a, b):
+    change = contour_change(a, b)
     vertical, depth = (profile(b) - profile(a)).T
     opening = np.clip(1 - 3 * max(a.gap, b.gap), 0, 1)
     length = np.clip(b.length - a.length, -0.19, 0.19) * opening
@@ -359,6 +379,14 @@ class HeadMorph:
                 return frame, None
             check = fit(result, kps, self.mesh, self.points)
             if check is None:
+                continue
+            # Reuse the fitted mesh. Allow for landmark jitter and test
+            # adjacent pairs together to reduce sensitivity to individual landmarks.
+            growth = check.widths[5:9] - shape.widths[5:9]
+            if (
+                np.max((growth[:-1] + growth[1:]) / 2)
+                > cheek_limit(shape, self.reference) + 0.025
+            ):
                 continue
             after = proportions(check)
 

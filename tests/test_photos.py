@@ -247,6 +247,25 @@ class PhotoTests(unittest.TestCase):
                 additional_settings=node().settings(True, False)[0],
             )
 
+    def test_cheek_expansion(self):
+        head = importlib.import_module(self.rv.__name__ + ".nodes.head")
+
+        def face(width, gap):
+            return NS(widths=np.full(15, width, np.float32), gap=gap)
+
+        closed = head.contour_change(face(1, 0), face(1.2, 0))
+        self.assertTrue(0.07 < closed[6] <= 0.081)
+        for left, right in [(0, 0.25), (0.25, 0), (0.25, 0.25)]:
+            change = head.contour_change(face(1, left), face(1.2, right))
+            self.assertTrue(np.all((change[5:9] > 0) & (change[5:9] < 0.027)))
+            np.testing.assert_allclose(change[[0, 14]], 0.16)
+            np.testing.assert_allclose(
+                head.contour_change(face(1, left), face(0.9, right)), -0.1, atol=1e-6
+            )
+        np.testing.assert_allclose(
+            head.contour_change(face(1, 0), face(1.03, 0)), 0.03, atol=1e-6
+        )
+
     def test_head_morph(self):
         head = importlib.import_module(self.rv.__name__ + ".nodes.head")
         node = self.rv.NODE_CLASS_MAPPINGS["RVPhotoAddons"]()
@@ -323,6 +342,20 @@ class PhotoTests(unittest.TestCase):
         obj = head.HeadMorph.__new__(head.HeadMorph)
         obj.mesh = obj.points = None
         obj.reference = target
+        from dataclasses import replace
+
+        wide = source.widths.copy()
+        wide[6:8] += 0.13
+        frame = np.zeros((6, 6, 3), np.uint8)
+        with (
+            patch.object(
+                head, "fit", side_effect=[source, replace(source, widths=wide), source]
+            ),
+            patch.object(head, "warp", return_value=(frame.copy(), object())) as retry,
+        ):
+            self.assertIsNotNone(obj.apply(frame, object())[1])
+            self.assertEqual(retry.call_args.args[-1], 0.55)
+            self.assertIs(retry.call_args.args[0], frame)
         bad = x.copy()
         bad[152, 1] += 30
         frame = np.zeros((6, 6, 3), np.uint8)
