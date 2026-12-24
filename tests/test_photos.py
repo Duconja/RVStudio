@@ -77,6 +77,40 @@ class PhotoTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pick((0.48, 0.52))
 
+    def test_processor_lifetime(self):
+        import weakref
+        import os
+
+        reactor = NS(getFaceSwapModel=lambda path: NS(), getAnalysisModel=lambda: NS())
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "scripts": NS(reactor_swapper=reactor),
+                    "reactor_core.inswap": NS(ARCFACE_STD_POINTS=np.zeros((5, 2))),
+                },
+            ),
+            patch.object(sys, "path", list(sys.path)),
+            patch.object(self.engine, "find_reactor", return_value=str(ROOT)),
+            patch.object(
+                self.engine.folder_paths, "models_dir", self.tmp.name, create=True
+            ),
+            patch.dict(os.environ, RV_INSWAPPER=__file__),
+            patch.object(self.engine, "release_inactive"),
+        ):
+            for mode in ("Legacy", "True Batch"):
+                cfg = self.rv.nodes.photos.settings(
+                    json.dumps(dict(processing=mode, cache=False, restore="Off"))
+                )
+                p = self.engine.prepare(
+                    None, NS(normed_embedding=np.ones(512)), "Off", 0, "Basic", cfg
+                )
+                ref = weakref.ref(p)
+                p.reset()
+                p.close()
+                del p
+                self.assertIsNone(ref())
+
     def test_independent_photos(self):
         class Processor:
             calls = 0

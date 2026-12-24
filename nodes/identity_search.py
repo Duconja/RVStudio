@@ -86,17 +86,31 @@ def angles(kps):
     return np.asarray(cv2.RQDecomp3x3(cv2.Rodrigues(r)[0])[0])
 
 
-def assess(img, face, points, cfg, xseg, source):
+def assess(img, face, points, cfg, xseg, source, *, selected=False):
     if getattr(face, "embedding", None) is None or getattr(face, "pose", None) is None:
         raise ValueError(
             "Install the full ReActor buffalo_l models including recognition and 3D landmarks."
         )
     size = min(face.bbox[2:4] - face.bbox[:2])
-    if face.det_score < cfg["confidence"]:
+    if selected:
+        # Explicit picks bypass quality thresholds, never numerical validity.
+        if (
+            not np.isfinite(face.kps).all()
+            or np.linalg.norm(face.kps[1] - face.kps[0]) < 1e-6
+        ):
+            return None, "alignment"
+        try:
+            unit(face.embedding)
+        except ValueError:
+            return None, "embedding"
+    if not selected and face.det_score < cfg["confidence"]:
         return None, "confidence"
     pose = angles(face.kps)
-    if not np.isfinite(pose).all() or np.any(
-        np.abs(pose) > [cfg["pitch"], cfg["yaw"], cfg["roll"]]
+    if selected and not np.isfinite(pose).all():
+        pose = np.full(3, 90.0)
+    if not selected and (
+        not np.isfinite(pose).all()
+        or np.any(np.abs(pose) > [cfg["pitch"], cfg["yaw"], cfg["roll"]])
     ):
         return None, "pose"
     crop = aligned(img, face, points, 256)
@@ -106,13 +120,13 @@ def assess(img, face, points, cfg, xseg, source):
         cv2.resize(crop, (128, 128), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY
     )[24:108, 28:100]
     detail = float(cv2.Laplacian(gray, cv2.CV_32F).var())
-    if detail < cfg["sharpness"]:
+    if not selected and detail < cfg["sharpness"]:
         return None, "blur"
     visible = 1.0
     if xseg is not None:
         mask = xseg.run(crop[None].astype(np.float32) / 255)[0].squeeze()
         visible = float((mask[78:202, 68:188] > 0.5).mean())
-        if visible < cfg["visibility"]:
+        if not selected and visible < cfg["visibility"]:
             return None, "occlusion"
     exposure = max(0, 1 - abs(float(gray.mean()) - 127) / 127)
     # Low weight for atypical mouth width. Do not reject expressions.
@@ -133,8 +147,14 @@ def assess(img, face, points, cfg, xseg, source):
     return Reference(face, crop, float(quality), source, pose.tolist()), None
 
 
-def partition(group, cfg):
+def partition(group, cfg, picked=None):
     rows = sorted(group.items, key=lambda r: -r.quality)
+    if picked and picked.items:
+        # Reserve slots for manual choices even when video frames score higher.
+        manual = sorted(picked.items, key=lambda r: -r.quality)
+        rows = manual + rows
+        cap = cfg["maximum"]
+        rows[:cap] = sorted(rows[:cap], key=lambda r: -r.quality)
     if not rows:
         raise ValueError(
             "No suitable face found. Check the source, pose, confidence and blur settings."

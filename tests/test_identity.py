@@ -142,6 +142,53 @@ class BuilderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.impl.settings("Quality", '{"maximum":21}')
 
+    def test_build_selected(self):
+        # Repeated blurry images with low confidence, high yaw and poor visibility.
+        picks = [f"input/{i}.png" for i in range(22)]
+        photo = torch.zeros((1, 128, 128, 3))
+        xseg = NS(run=lambda v: [np.zeros((1, 256, 256))])
+        with (
+            patch.object(self.impl, "find_reactor", return_value=str(ROOT)),
+            patch.object(sys, "path", list(sys.path)),
+            patch.object(self.impl.PhotoLoad, "load", return_value=(photo,)),
+            patch.object(self.impl.model_geometry, "build", return_value=None),
+            patch.object(self.search, "angles", return_value=np.array([0, 45, 0])),
+            patch.object(
+                importlib.import_module(self.rv.__name__ + ".nodes.expressions"),
+                "Network",
+                return_value=xseg,
+            ),
+            patch.object(
+                importlib.import_module(self.rv.__name__ + ".nodes.assets"),
+                "ensure",
+                return_value="test",
+            ),
+        ):
+            for count in (3, 20, 22):
+                options = dict(
+                    selection=dict(images=picks[:count]), confidence=1, visibility=0.9
+                )
+                result = self.rv.IdentityBuilder().build(
+                    preset="Fast", save_model=False, options=json.dumps(options)
+                )
+                row = result["ui"]["rv_identity"][0]
+                self.assertEqual(row["selected_photos"], count)
+                self.assertFalse(row["rejected"])
+                self.assertEqual(len(row["references"]), min(count, 20))
+                self.assertEqual(
+                    max(c["images"] for c in row["candidates"]), min(count, 20)
+                )
+                self.assertEqual(len(row["validation"]), max(count - 20, 0))
+            with self.assertRaisesRegex(ValueError, "No suitable face"):
+                self.rv.IdentityBuilder().build(
+                    images=photo, preset="Fast", save_model=False
+                )
+        mixed, valid = self.search.partition(
+            NS(items=[NS(quality=0.99)]), dict(maximum=1), NS(items=[NS(quality=0.2)])
+        )
+        self.assertEqual(mixed[0].quality, 0.2)
+        self.assertEqual(valid[0].quality, 0.99)
+
     def test_output(self):
         x = torch.rand((2, 128, 128, 3))
         data = np.ones(55, np.float32)

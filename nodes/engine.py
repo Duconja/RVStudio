@@ -8,6 +8,7 @@ from .performance import Cache, Track, Stats
 import sys
 
 from threading import Lock
+from weakref import proxy
 from types import SimpleNamespace
 import cv2
 import numpy as np
@@ -588,15 +589,19 @@ def prepare(
             cache.close()
             raise
 
+    # process owns reset. A strong back-reference keeps the full swap
+    # pipeline and its per-job buffers alive until cyclic GC runs.
+    owner = proxy(process)
+
     def reset():
         if history:
             history.reset()
-        if hasattr(process, "plan"):
-            process.plan = Track(detect)
+        if hasattr(owner, "plan"):
+            owner.plan = Track(detect)
             if batch:
-                process.group.detect = process.plan
+                owner.group.detect = owner.plan
         if batch:
-            process.group.index = process.group.grace = 0
+            owner.group.index = owner.group.grace = 0
 
     process.morph = None
     if hair_settings and hair_settings.get("head_morph"):

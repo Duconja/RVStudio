@@ -14,7 +14,7 @@ The largest detected face in each frame is used. There is no identity selector, 
 
 ## Head geometry for Image FaceSwap
 
-After all scores and the winner are final, the builder measures up to 20 approved reference crops using Face Mesh. It takes median pose-normalized measurements, favoring relaxed mouths. It checks up to five crops with BiSeNet for a visible hairline. Both models download on first use if missing. The same pose filters still apply, so rejected profile shots do not contribute. This estimates contours from visible landmarks and does not reconstruct a complete 3D head.
+After all scores and the winner are final, the builder measures up to 20 approved reference crops using Face Mesh. It takes median pose-normalized measurements, favoring relaxed mouths. It checks up to five crops with BiSeNet for a visible hairline. Both models download on first use if missing. Mesh fitting independently skips poses it cannot measure reliably. This estimates contours from visible landmarks and does not reconstruct a complete 3D head.
 
 The optional `rv_head_v1` tensor stores 55 float32 measurements in the same file and on the live `FACE_MODEL` output. No source image is embedded. If the mesh is unavailable or unreliable, the regular identity still works. Third-party tools that re-save only standard ReActor fields can drop this extension.
 
@@ -23,6 +23,8 @@ Connect the live model or use ReActor Load Face Model. Enable **Head Morph** on 
 ## Several files, one model
 
 Ctrl-click thumbnails or Shift-click a range in the connected galleries. Press **Build selected** on the builder. Highlighted files in each gallery replace its active item for this job. Any other connected input still contributes. Local files are copied to ComfyUI input/RVImports before submission. Queueing selected files from a gallery connected only to the builder also combines them into one job.
+
+**Build selected** ranks manually selected photos without rejecting them for pose, blur, confidence, visibility or similarity to another photo. Each still needs a detectable, alignable face and a usable embedding. Selected photos get priority over video frames within the Reference limit (default 20). Above the limit the highest-ranked photos enter the search. Existing single, group and weighting tests decide the winner. Smaller winning groups may omit lower-ranked photos. Video frames and normal Queue inputs retain their filters.
 
 **Build selected** queues the builder and its inputs only. The normal ComfyUI **Queue** button runs the full workflow with the active items or connected IMAGE batch. The selection list is per job. It is not stored in the example workflow.
 

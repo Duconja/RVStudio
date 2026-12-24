@@ -95,17 +95,17 @@ def frames(video, images, selection, fps, check):
                 if t + 1e-6 < due:
                     continue
                 due = (int((t + 1e-6) * fps) + 1) / fps
-                yield frame.to_ndarray(format="bgr24"), f"{Path(path).name} #{i}"
+                yield frame.to_ndarray(format="bgr24"), f"{Path(path).name} #{i}", False
     photos = selection.get("images", [])
     if photos:
         for key in photos:
             check()
             folder, _, name = key.rpartition("/")
-            yield bgr(PhotoLoad().load(folder, name)[0][0]), name
+            yield bgr(PhotoLoad().load(folder, name)[0][0]), name, True
     elif images is not None:
         for i, image in enumerate(images):
             check()
-            yield bgr(image), f"Photo {i + 1}"
+            yield bgr(image), f"Photo {i + 1}", False
 
 
 def bgr(image):
@@ -282,10 +282,11 @@ class IdentityBuilder:
             else None
         )
         pool = Pool()
+        picked = Pool()
         rejected = Counter()
         samples = 0
         bar = ProgressBar(100)
-        for img, source in tqdm(
+        for img, source, selected_photo in tqdm(
             frames(video, images, selection, cfg["fps"], check),
             desc="[RV] Analyzing",
             unit="frame",
@@ -295,15 +296,24 @@ class IdentityBuilder:
             if face is None:
                 rejected["no_face"] += 1
                 continue
-            item, reason = assess(img, face, points, cfg, xseg, source)
+            item, reason = assess(
+                img, face, points, cfg, xseg, source, selected=selected_photo
+            )
             if item is None:
                 rejected[reason] += 1
+            elif selected_photo:
+                picked.add(item, False)
             else:
                 pool.add(item, cfg["duplicates"])
+        approved = pool.count + picked.count
+        if selection.get("images"):
+            print(
+                f"[RV] Build selected: {picked.count}/{len(selection['images'])} usable photos, up to {cfg['maximum']} references. Quality ranks photos only."
+            )
         print(
-            f"[RV] {samples} samples, {pool.count} approved, {len(pool.items)} retained. Rejected {dict(rejected)}"
+            f"[RV] {samples} samples, {approved} approved, {len(pool.items) + len(picked.items)} retained. Rejected {dict(rejected)}"
         )
-        refs, valid = partition(pool, cfg)
+        refs, valid = partition(pool, cfg, picked)
         bar.update_absolute(30)
 
         def model_for(c):
@@ -394,7 +404,8 @@ class IdentityBuilder:
             settings=cfg,
             samples=samples,
             rejected=dict(rejected),
-            approved=pool.count,
+            approved=approved,
+            selected_photos=picked.count,
             targets=len(targets),
             validation=[r.source for r in valid],
             self_similarity=self_scores,

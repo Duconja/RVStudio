@@ -1044,7 +1044,7 @@ function mountIdentity(node){
             await api.queuePrompt(0,{workflow:p.workflow,output});
             info.textContent="Queued one model from "+Object.values(selection).flat().length+" selected files.";
         }catch(e){info.textContent=e.message||String(e);}finally{build.disabled=false;}
-    },"Combine highlighted images and videos into a single model. Queues this builder only. Use regular Queue for the active clip or photo.");
+    },"Rank all selected photos with a usable face, including duplicates, up to the reference limit. Quality filters still apply to video. Queues this builder only.");
     node.rvBuild=()=>build.click();
     const tabs=row(),view=el("div");
     view.style.cssText="overflow:auto;min-height:155px;flex:1.6;background:#141b21;padding:5px;border-radius:6px";
