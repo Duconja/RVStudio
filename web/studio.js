@@ -144,17 +144,81 @@ async function importClip(file,signal,photo=false){
     return response.json();
 }
 
-// Server folders belong to the workflow widgets. Browser File objects are
-// tab-local: serialize only a random reference, never file contents or paths.
+// Keep directory handles in this browser. Workflows only contain an opaque ID.
 const localFolders = new Map();
 const favoriteEvents = new EventTarget();
+const folderLists = new Map();
 
-function folderBookmarks(node, key, status, change, showLocal) {
+async function directoryStore(key, action, write = false) {
+  const db = await new Promise((resolve, reject) => {
+    const req = indexedDB.open(key + ".directories", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("folders");
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => resolve(req.result);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction("folders", write ? "readwrite" : "readonly");
+      tx.onabort = () => reject(tx.error);
+      const req = action(tx.objectStore("folders"));
+      tx.oncomplete = () => resolve(req.result);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+function readBookmarks(key) {
+  if (!folderLists.has(key)) {
+    const ready = directoryStore(key, store => store.getAll()).then(rows => {
+      const ids = new Set(rows.map(row => row.id));
+      for (const [id, item] of localFolders) {
+        if (item.key === key && item.handle && !ids.has(id)) item.favorite = false;
+      }
+      for (const {id, handle} of rows) {
+        localFolders.set(id, {key, handle, name: handle.name, favorite: true});
+      }
+      favoriteEvents.dispatchEvent(new Event(key));
+    }).catch(() => folderLists.delete(key));
+    folderLists.set(key, ready);
+  }
+  return folderLists.get(key);
+}
+
+// Match the directory input fallback, including nested files with identical names.
+async function directoryFiles(handle, pictures, cancelled) {
+  const extensions = pictures ? /\.(png|jpe?g|webp|gif|bmp|avif)$/i : /\.(mp4|m4v|mov|mkv|avi|webm|mpg|mpeg|ts)$/i;
+  const files = [];
+  async function scan(dir, prefix) {
+    for await (const entry of dir.values()) {
+      if (cancelled()) return;
+      const path = prefix + "/" + entry.name;
+      if (entry.kind === "directory") await scan(entry, path);
+      else if (extensions.test(entry.name)) {
+        const file = await entry.getFile();
+        Object.defineProperty(file, "webkitRelativePath", {value: path});
+        files.push(file);
+      }
+    }
+  }
+  await scan(handle, handle.name);
+  return files.sort((a, b) => a.webkitRelativePath.localeCompare(b.webkitRelativePath));
+}
+
+// A fresh directory scan can reorder the files. Match the preview without
+// embedding the user's local path in a workflow or its PNG metadata.
+function previewKey(file) {
+  let hash = 0;
+  for (const c of file.webkitRelativePath || file.name) hash = (Math.imul(hash, 31) + c.charCodeAt(0)) | 0;
+  return [hash, file.size, file.lastModified].join(":");
+}
+
+function folderBookmarks(node, key, status, change, showLocal, pictures, loadServer) {
   const menu = el("select");
   const star = button("☆", toggle);
   const session = () => localFolders.get(node.properties?.gallerySession);
-  let current = "";
-  let displayed = null;
+  const newId = () => "local:" + crypto.getRandomValues(new Uint32Array(4)).join("-");
+  let current = "", displayed = null, generation = 0, writing = false;
   function saved() {
     try {
       const list = JSON.parse(localStorage.getItem(key) || "[]");
@@ -168,18 +232,33 @@ function folderBookmarks(node, key, status, change, showLocal) {
     menu.replaceChildren(new Option("★ Folders", ""));
     for (const path of list) menu.add(new Option(path, path));
     for (const [id, item] of localFolders) {
-      if (item.key === key && item.favorite) menu.add(new Option("Local · " + item.name + " (tab)", id));
+      if (item.key === key && item.favorite) menu.add(new Option("Local · " + item.name + (item.handle ? "" : " (tab)"), id));
     }
     const local = session();
     const active = local ? local.favorite : list.includes(current);
     star.textContent = active ? "★" : "☆";
     star.setAttribute("aria-pressed", String(active));
-    star.disabled = !local && !current;
-    star.title = local ? "Bookmark local folder for this tab only" : "Save/remove server folder";
+    star.disabled = writing || (!local && !current);
+    star.title = local && !local.handle ? "Bookmark for this tab only" : "Save/remove folder in this browser";
   }
-  function toggle() {
+  async function toggle() {
+    if (writing) return;
     const local = session();
-    if (local) local.favorite = !local.favorite;
+    const id = node.properties?.gallerySession;
+    if (local?.handle) {
+      writing = true;
+      refresh();
+      const add = !local.favorite;
+      try {
+        await directoryStore(key, store => add ? store.put({id, handle: local.handle}, id) : store.delete(id), true);
+        local.favorite = add;
+        try { localStorage.setItem(key + ".sync", newId()); } catch {}
+      } catch {
+        status.textContent = "Cannot update local favorites. Check browser storage permissions.";
+      } finally {
+        writing = false;
+      }
+    } else if (local) local.favorite = !local.favorite;
     else if (current) {
       const list = saved();
       try {
@@ -195,34 +274,75 @@ function folderBookmarks(node, key, status, change, showLocal) {
     const id = menu.value;
     menu.value = "";
     if (!id) return;
-    if (localFolders.has(id)) open(id, false);
+    if (localFolders.has(id)) open(id, id === node.properties.gallerySession, true);
     else change(id);
   };
-  function open(id, restoring) {
+  async function open(id, restoring, interactive) {
+    const ticket = ++generation;
+    const stale = () => ticket !== generation;
+    if (!localFolders.has(id)) await readBookmarks(key);
+    if (stale()) return;
     const item = localFolders.get(id);
-    if (!item || item.key !== key) return false;
-    // ComfyUI can configure a node several times during one tab switch.
-    if (restoring && displayed === id) return true;
-    displayed = id;
-    if (!restoring) delete node.properties.galleryIndex;
-    node.properties.gallerySession = id;
+    if (!item || item.key !== key) {
+      clear();
+      if (restoring) await loadServer();
+      return;
+    }
+    if (restoring) {
+      displayed = id;
+      current = "";
+      refresh();
+    }
+    try {
+      let files = item.files;
+      if (item.handle) {
+        const access = {mode: "read"};
+        // Only ask from a click. Opening a workflow must not raise a permission prompt.
+        const permission = interactive ? await item.handle.requestPermission(access) : await item.handle.queryPermission(access);
+        if (stale()) return;
+        if (permission !== "granted") {
+          status.textContent = "Allow read access to " + item.name + " via ★ Folders" + (restoring ? " or ↻." : ".");
+          return;
+        }
+        status.textContent = "Reading " + item.name + "…";
+        files = await directoryFiles(item.handle, pictures, stale);
+        if (stale()) return;
+      }
+      if (!restoring) delete node.properties.galleryIndex;
+      node.properties.gallerySession = displayed = id;
+      current = "";
+      refresh();
+      await showLocal(files, restoring, item.name);
+    } catch (e) {
+      if (!stale()) status.textContent = "Cannot read " + item.name + ". Retry via ★ Folders or choose Local folder. " + e.message;
+    }
+  }
+  function clear() {
+    ++generation;
+    displayed = null;
+    delete node.properties.gallerySession;
+    delete node.properties.galleryIndex;
     current = "";
     refresh();
-    showLocal(item.files, restoring);
-    return true;
   }
   const storage = e => {
+    if (e.key === key + ".sync") {
+      folderLists.delete(key);
+      readBookmarks(key);
+    }
     if (!e.key || e.key === key) refresh();
   };
   favoriteEvents.addEventListener(key, refresh);
   window.addEventListener("storage", storage);
   const remove = node.onRemoved;
   node.onRemoved = function (...args) {
+    ++generation;
     favoriteEvents.removeEventListener(key, refresh);
     window.removeEventListener("storage", storage);
     return remove?.apply(this, args);
   };
   refresh();
+  readBookmarks(key);
   return {
     star, menu,
     server(path) {
@@ -230,26 +350,42 @@ function folderBookmarks(node, key, status, change, showLocal) {
       current = path || "";
       refresh();
     },
-    clear() {
-      displayed = null;
-      delete node.properties.gallerySession;
-      delete node.properties.galleryIndex;
-      current = "";
-      refresh();
+    clear,
+    async browse(fallback) {
+      if (!window.showDirectoryPicker || !window.isSecureContext) return fallback();
+      const ticket = ++generation;
+      try {
+        const handle = await window.showDirectoryPicker({mode: "read", id: pictures ? "images" : "videos"});
+        await readBookmarks(key);
+        for (const [id, item] of localFolders) {
+          if (item.key === key && item.handle && await item.handle.isSameEntry(handle)) {
+            if (ticket === generation) return open(id, false, true);
+            return;
+          }
+        }
+        if (ticket !== generation) return;
+        const id = newId();
+        localFolders.set(id, {key, handle, name: handle.name, favorite: false});
+        return open(id, false, true);
+      } catch (e) {
+        if (e.name !== "AbortError" && ticket === generation) fallback();
+      }
     },
     pick(files) {
       if (!files.length) {
         status.textContent = "No supported files in this folder.";
         return;
       }
-      const id = "local:" + crypto.getRandomValues(new Uint32Array(4)).join("-");
+      const id = newId();
       const name = files[0].webkitRelativePath?.split("/")[0] || "folder";
       localFolders.set(id, { files, key, name, favorite: false });
-      open(id, false);
+      open(id, false, false);
     },
     restore(force = false) {
-      if (force) displayed = null;
-      return open(node.properties?.gallerySession, true);
+      const id = node.properties?.gallerySession;
+      if (!id) return false;
+      if (force || displayed !== id) open(id, true, force);
+      return true;
     },
   };
 }
@@ -296,7 +432,7 @@ function toolsForLoad(node,ui){
         }
     }
     search.oninput=reorder;
-    const bookmarks=folderBookmarks(node,favKey,status,change,ui.showLocal);
+    const bookmarks=folderBookmarks(node,favKey,status,change,ui.showLocal,photo,ui.load);
     const {star,menu:favs}=bookmarks;
     const info=el("span",photo?"Choose a photo":"Choose a video");info.className="rv-info";
     const thumbTools=row(search,sort,size), batch=button("Queue selected",async()=>{
@@ -517,7 +653,7 @@ function toolsForLoad(node,ui){
     }
     const timer=setInterval(async()=>{
         if(box.isConnected&&player.paused&&duration)draw();
-        if(!box.isConnected||!server||loading||document.hidden||!folder.value)return;
+        if(node.properties?.gallerySession||!box.isConnected||!server||loading||document.hidden||!folder.value)return;
         try{
             const key=folder.value;
             const data=await (photo?photoInfo:request)("list",key);
@@ -1321,7 +1457,8 @@ function mount(node,type) {
     up.title="Parent folder / input / output";
     refresh.title="Refresh server folder";
     local.title=type==="RVPhotoLoad"?"Select local images. Clicking one or queueing selected images copies them to input/RVImports.":pictures?"View local images in your browser":viewer?"Play local videos in your browser":"Click to import one clip or Ctrl / Shift + click and Queue selected to import a batch to input/RVImports";
-    local.onclick=()=>{picker.value="";picker.click();};
+    const fallback=()=>{picker.value="";picker.click();};
+    local.onclick=()=>tools?tools.bookmarks.browse(fallback):fallback();
     header.append(up,dirs,refresh,local,picker);
     box.append(header,grid,status,player);
     let tools;
@@ -1402,12 +1539,12 @@ function mount(node,type) {
         if(tools)tools.bookmarks.pick(files);
         else showLocal(files,false);
     };
-    async function showLocal(files,restoring){
+    async function showLocal(files,restoring,name){
         tools?.local();
         reset();
         const current=revision;
         grid.replaceChildren();
-        dirs.replaceChildren(new Option("Local · "+(files[0]?.webkitRelativePath.split("/")[0]||"folder"),""));
+        dirs.replaceChildren(new Option("Local · "+(name||files[0]?.webkitRelativePath.split("/")[0]||"folder"),""));
         up.disabled=false;
         if(selected&&!restoring)select("input","");
         status.textContent=files.length+(pictures?(viewer?" local images":" local images · Ctrl / Shift + click for batch"):viewer?" local videos":" local videos · click to import or Ctrl / Shift + click for batch");
@@ -1418,7 +1555,7 @@ function mount(node,type) {
             const {card,img}=cardFor(file.name);
             tools?.decorate(card,{key:file.webkitRelativePath||file.name,mtime:file.lastModified,size:file.size},blob,file);
             if(pictures)img.src=blob;else thumbs.push([blob,img]);
-            if(restoring&&selected?.value&&node.properties.galleryIndex===index){
+            if(restoring&&selected?.value&&(node.properties.galleryIndex===index||node.properties.galleryIndex===previewKey(file))){
                 highlight(card);play(file.name,"",false,blob);
             }
             card.onclick=async()=>{
@@ -1433,7 +1570,7 @@ function mount(node,type) {
                 try{
                     const data=await importClip(file,ctl.signal,pictures);
                     if(current!==revision || ctl.signal.aborted)return;
-                    if(tools)node.properties.galleryIndex=index;
+                    if(tools)node.properties.galleryIndex=previewKey(file);
                     select(data.folder,data.selected);
                     tools?.current(data.folder+"/"+data.selected);
                     status.textContent="Ready · "+data.selected;

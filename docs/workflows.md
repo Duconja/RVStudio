@@ -6,7 +6,9 @@
 
 Choose a folder separately on each loader and save the workflow. Each loader restores its own server folder, even when no file is selected. Use **☆** to add a shortcut and **★** to remove it. The favorites menu is shared between loaders of the same type in this pack. Choosing a shortcut changes only the current loader.
 
-Server favorites persist in this browser for the current ComfyUI address. **Local folder** selections and favorites marked **(tab)** survive workflow switches in this tab. After refreshing or closing the page, select the local folder again. For permanent access, use a server folder under `input`, `output` or a configured `RV_VIDEO_ROOTS` location.
+In Chrome or Edge on **localhost or HTTPS**, click **Local folder**, choose a directory and click **☆**. Save the workflow to reopen that folder on the same loader. You can also choose it from **★ Folders** in another loader of the same type. The gallery reads the directory again when opened. Use **↻** to refresh it. If the browser asks for read access, select the favorite or click **↻** and allow access. No files are uploaded merely by bookmarking a folder.
+
+Local favorites store read-only directory handles in the browser profile for this ComfyUI address and port. Clearing site data removes them. Without persistent directory access, favorites labeled **(tab)** last only in the current tab. Existing tab-only favorites need to be picked and starred again with the new picker. Server favorites continue to work independently.
 
 ## Swap a photo
 
