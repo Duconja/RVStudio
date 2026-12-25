@@ -2,6 +2,12 @@
 
 [RV Studio](../README.md)
 
+## Loader folders and favorites
+
+Choose a folder separately on each loader and save the workflow. Each loader restores its own server folder, even when no file is selected. Use **☆** to add a shortcut and **★** to remove it. The favorites menu is shared between loaders of the same type in this pack. Choosing a shortcut changes only the current loader.
+
+Server favorites persist in this browser for the current ComfyUI address. **Local folder** selections and favorites marked **(tab)** survive workflow switches in this tab. After refreshing or closing the page, select the local folder again. For permanent access, use a server folder under `input`, `output` or a configured `RV_VIDEO_ROOTS` location.
+
 ## Swap a photo
 
 1. Drag [RVStudio-Image-Face-Swap.json](../examples/RVStudio-Image-Face-Swap.json) into ComfyUI. In **Choose target photos**, click a thumbnail. Use the folder menu or **Local folder**. The active image scales with the node. **Open gallery** expands it.

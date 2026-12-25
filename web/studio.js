@@ -144,14 +144,123 @@ async function importClip(file,signal,photo=false){
     return response.json();
 }
 
+// Server folders belong to the workflow widgets. Browser File objects are
+// tab-local: serialize only a random reference, never file contents or paths.
+const localFolders = new Map();
+const favoriteEvents = new EventTarget();
+
+function folderBookmarks(node, key, status, change, showLocal) {
+  const menu = el("select");
+  const star = button("☆", toggle);
+  const session = () => localFolders.get(node.properties?.gallerySession);
+  let current = "";
+  let displayed = null;
+  function saved() {
+    try {
+      const list = JSON.parse(localStorage.getItem(key) || "[]");
+      return Array.isArray(list) ? [...new Set(list.filter(k => typeof k === "string" && k))] : [];
+    } catch {
+      return [];
+    }
+  }
+  function refresh() {
+    const list = saved();
+    menu.replaceChildren(new Option("★ Folders", ""));
+    for (const path of list) menu.add(new Option(path, path));
+    for (const [id, item] of localFolders) {
+      if (item.key === key && item.favorite) menu.add(new Option("Local · " + item.name + " (tab)", id));
+    }
+    const local = session();
+    const active = local ? local.favorite : list.includes(current);
+    star.textContent = active ? "★" : "☆";
+    star.setAttribute("aria-pressed", String(active));
+    star.disabled = !local && !current;
+    star.title = local ? "Bookmark local folder for this tab only" : "Save/remove server folder";
+  }
+  function toggle() {
+    const local = session();
+    if (local) local.favorite = !local.favorite;
+    else if (current) {
+      const list = saved();
+      try {
+        localStorage.setItem(key, JSON.stringify(list.includes(current) ? list.filter(k => k !== current) : [...list, current]));
+      } catch {
+        status.textContent = "Cannot save favorites in browser storage.";
+        return;
+      }
+    }
+    favoriteEvents.dispatchEvent(new Event(key));
+  }
+  menu.onchange = () => {
+    const id = menu.value;
+    menu.value = "";
+    if (!id) return;
+    if (localFolders.has(id)) open(id, false);
+    else change(id);
+  };
+  function open(id, restoring) {
+    const item = localFolders.get(id);
+    if (!item || item.key !== key) return false;
+    // ComfyUI can configure a node several times during one tab switch.
+    if (restoring && displayed === id) return true;
+    displayed = id;
+    if (!restoring) delete node.properties.galleryIndex;
+    node.properties.gallerySession = id;
+    current = "";
+    refresh();
+    showLocal(item.files, restoring);
+    return true;
+  }
+  const storage = e => {
+    if (!e.key || e.key === key) refresh();
+  };
+  favoriteEvents.addEventListener(key, refresh);
+  window.addEventListener("storage", storage);
+  const remove = node.onRemoved;
+  node.onRemoved = function (...args) {
+    favoriteEvents.removeEventListener(key, refresh);
+    window.removeEventListener("storage", storage);
+    return remove?.apply(this, args);
+  };
+  refresh();
+  return {
+    star, menu,
+    server(path) {
+      displayed = null;
+      current = path || "";
+      refresh();
+    },
+    clear() {
+      displayed = null;
+      delete node.properties.gallerySession;
+      delete node.properties.galleryIndex;
+      current = "";
+      refresh();
+    },
+    pick(files) {
+      if (!files.length) {
+        status.textContent = "No supported files in this folder.";
+        return;
+      }
+      const id = "local:" + crypto.getRandomValues(new Uint32Array(4)).join("-");
+      const name = files[0].webkitRelativePath?.split("/")[0] || "folder";
+      localFolders.set(id, { files, key, name, favorite: false });
+      open(id, false);
+    },
+    restore(force = false) {
+      if (force) displayed = null;
+      return open(node.properties?.gallerySession, true);
+    },
+  };
+}
+
 function toolsForLoad(node,ui){
     const {box,header,dirs,grid,player,folder,selected,status,change}=ui;
     box.classList.add("rv13");
     const photo=ui.pictures;
     const swap=()=>photo?node.graph?._nodes.find(o=>o.type==="RVPhotoSwap"&&upstream(o,"original_photo")?.id===node.id):children(node,"RVSwap")[0];
-    const lastKey=photo?"rv19.photo.last":"rv13last",favKey=photo?"rv19.photo.favs":"rv13favs";
+    const favKey=photo?"rv19.photo.favs":"rv13favs";
     const sizeKey=photo?"rv19.photo.size":"rv13size";
-    if(!selected.value && folder.value==="input" && localStorage[lastKey])folder.value=localStorage[lastKey];
     const search=input("search","");search.placeholder=photo?"Search images":"Search videos";search.style.flex="1";
     const sort=selectBox(photo?["Name","Newest","Largest"]:["Name","Newest","Largest","Longest"],()=>reorder());
     const size=input("range",localStorage[sizeKey]||3,1,6,1);
@@ -187,21 +296,8 @@ function toolsForLoad(node,ui){
         }
     }
     search.oninput=reorder;
-    const favs=el("select");
-    function favorites(){return JSON.parse(localStorage[favKey]||"[]");}
-    function refreshFav(){
-        favs.replaceChildren(new Option("★ Folders",""));
-        for(const k of favorites())favs.add(new Option(k,k));
-        if(localStorage[lastKey])favs.add(new Option("Recent · "+localStorage[lastKey],localStorage[lastKey]));
-    }
-    favs.onchange=()=>{if(favs.value)change(favs.value);};
-    refreshFav();
-    const star=button("☆",()=>{
-        const key=folder.value;if(!key)return;
-        const list=favorites();
-        localStorage[favKey]=JSON.stringify(list.includes(key)?list.filter(k=>k!==key):list.concat(key));
-        refreshFav();star.textContent=favorites().includes(key)?"★":"☆";
-    },"Save/remove server folder");
+    const bookmarks=folderBookmarks(node,favKey,status,change,ui.showLocal);
+    const {star,menu:favs}=bookmarks;
     const info=el("span",photo?"Choose a photo":"Choose a video");info.className="rv-info";
     const thumbTools=row(search,sort,size), batch=button("Queue selected",async()=>{
         try{
@@ -401,8 +497,7 @@ function toolsForLoad(node,ui){
     function fill(data){
         server=true;loading=false;
         stamp=JSON.stringify(data);
-        if(data.key){localStorage[lastKey]=data.key;refreshFav();}
-        star.textContent=favorites().includes(data.key)?"★":"☆";
+        bookmarks.server(data.key);
         const jobs=[];
         for(const [i,b] of Array.from(grid.children).entries())jobs.push(decorate(b,data.files[i]));
         reorder();mark();
@@ -442,11 +537,11 @@ function toolsForLoad(node,ui){
         resetLocal();lock=false;lockBtn.textContent="Pick face";info.textContent="Choose a photo";player.style.cursor="";
         if(swap()&&cfg(swap()).photo_point)update(swap(),{photo_point:null});
     }
-    return {fill,decorate,current,reorder,
+    return {fill,decorate,current,reorder,bookmarks,
         local(){if(photo)resetPhoto();else resetLocal();server=false;loading=false;},
         loading(){
             if(photo&&(!server||previous!==folder.value)&&!selected.value)resetPhoto();
-            else if(!server)resetLocal();
+            else if(!server||previous!==folder.value)resetLocal();
             previous=folder.value;loading=true;
         }};
 
@@ -1272,6 +1367,7 @@ function mount(node,type) {
         up.disabled=!key;
         status.textContent="Loading…";
         try{
+            tools?.bookmarks.server("");
             tools?.loading();
             const r=await api.fetchApi((pictures?"/rvstudio/images/list?":tools?"/rvstudio13/list?":"/rvstudio/list?")+new URLSearchParams({key}),{cache:"no-store"});
             if(!r.ok) throw Error("HTTP "+r.status);
@@ -1296,28 +1392,35 @@ function mount(node,type) {
             if(current===revision)status.textContent="Folder unavailable ("+e.message+"). Try ↑ or Local folder…";
         }
     }
-    function change(key){select(key,"");load();}
+    function change(key){tools?.bookmarks.clear();select(key,"");load();}
     up.onclick=()=>change(String(folder.value||"").split("/").slice(0,-1).join("/"));
     dirs.onchange=()=>change(dirs.value);
-    refresh.onclick=load;
+    refresh.onclick=()=>{if(!tools?.bookmarks.restore(true))load();};
 
     picker.onchange=async()=>{
-        tools?.local();
         const files=Array.from(picker.files).filter(f=>pictures?/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name):/\.(mp4|m4v|mov|mkv|avi|webm|mpg|mpeg|ts)$/i.test(f.name));
+        if(tools)tools.bookmarks.pick(files);
+        else showLocal(files,false);
+    };
+    async function showLocal(files,restoring){
+        tools?.local();
         reset();
         const current=revision;
         grid.replaceChildren();
         dirs.replaceChildren(new Option("Local · "+(files[0]?.webkitRelativePath.split("/")[0]||"folder"),""));
         up.disabled=false;
-        if(selected)select("input","");
+        if(selected&&!restoring)select("input","");
         status.textContent=files.length+(pictures?(viewer?" local images":" local images · Ctrl / Shift + click for batch"):viewer?" local videos":" local videos · click to import or Ctrl / Shift + click for batch");
         const thumbs=[];
-        for(const file of files){
+        for(const [index,file] of files.entries()){
             const blob=URL.createObjectURL(file);
             blobs.push(blob);
             const {card,img}=cardFor(file.name);
             tools?.decorate(card,{key:file.webkitRelativePath||file.name,mtime:file.lastModified,size:file.size},blob,file);
             if(pictures)img.src=blob;else thumbs.push([blob,img]);
+            if(restoring&&selected?.value&&node.properties.galleryIndex===index){
+                highlight(card);play(file.name,"",false,blob);
+            }
             card.onclick=async()=>{
                 highlight(card);
                 play(file.name,"",true,blob);
@@ -1330,6 +1433,7 @@ function mount(node,type) {
                 try{
                     const data=await importClip(file,ctl.signal,pictures);
                     if(current!==revision || ctl.signal.aborted)return;
+                    if(tools)node.properties.galleryIndex=index;
                     select(data.folder,data.selected);
                     tools?.current(data.folder+"/"+data.selected);
                     status.textContent="Ready · "+data.selected;
@@ -1363,13 +1467,13 @@ function mount(node,type) {
             }
         }
         await Promise.all([worker(),worker()]);
-    };
-    if(!viewer&&!standalone)tools=toolsForLoad(node,{pictures,box,header,dirs,grid,player,folder,selected,status,change,load,refreshGrid});
+    }
+    if(!viewer&&!standalone)tools=toolsForLoad(node,{pictures,box,header,dirs,grid,player,folder,selected,status,change,load,refreshGrid,showLocal});
     const cb=folder.callback;
-    folder.callback=function(...args){cb?.apply(this,args);if(selected)selected.value="";queueMicrotask(load);};
+    folder.callback=function(...args){cb?.apply(this,args);tools?.bookmarks.clear();if(selected)selected.value="";queueMicrotask(load);};
     const onSelect=selected?.callback;
     if(selected)selected.callback=function(...args){onSelect?.apply(this,args);queueMicrotask(load);};
-    const reload=()=>{resize();load();};
+    const reload=()=>{resize();if(!tools?.bookmarks.restore())load();};
     const configure=node.onConfigure;
     node.onConfigure=function(...args){configure?.apply(this,args);queueMicrotask(reload);};
     queueMicrotask(reload);
